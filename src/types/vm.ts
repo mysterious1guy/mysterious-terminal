@@ -79,6 +79,7 @@ export interface VMLaunchIntent {
 }
 
 export interface VMBootMedia {
+  hdaFile?: File;
   hdaBuffer?: ArrayBuffer;
   hdaUrl?: string;
   hdaSizeBytes?: number | null;

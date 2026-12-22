@@ -115,7 +115,9 @@ export class V86DebianController {
     );
     this.hasNetworkRelay = Boolean(effectiveRelayUrl);
 
-    const hasDiskSource = Boolean(params.media.hdaBuffer || params.media.hdaUrl);
+    const hasDiskSource = Boolean(
+      params.media.hdaFile || params.media.hdaBuffer || params.media.hdaUrl
+    );
     if (!hasDiskSource) {
       this.setStatus(
         "needs-image",
@@ -178,17 +180,22 @@ export class V86DebianController {
       vga_bios: params.media.vgaBiosBuffer
         ? { buffer: params.media.vgaBiosBuffer }
         : { url: V86_LOCAL_ASSETS.vgaBiosPath },
-      hda: params.media.hdaBuffer
-        ? { buffer: params.media.hdaBuffer }
-        : params.media.hdaSizeBytes
-          ? {
-              url: params.media.hdaUrl!,
-              async: true,
-              size: params.media.hdaSizeBytes,
-            }
-          : {
-              url: params.media.hdaUrl!,
-            },
+      hda: params.media.hdaFile
+        ? ({
+            buffer: params.media.hdaFile,
+            async: true,
+          } as unknown as V86Options["hda"])
+        : params.media.hdaBuffer
+          ? { buffer: params.media.hdaBuffer }
+          : params.media.hdaSizeBytes
+            ? {
+                url: params.media.hdaUrl!,
+                async: true,
+                size: params.media.hdaSizeBytes,
+              }
+            : {
+                url: params.media.hdaUrl!,
+              },
       acpi: true,
       fastboot: true,
       uart1: true,

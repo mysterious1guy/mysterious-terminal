@@ -177,6 +177,59 @@ class OPFSStorageManager {
     return false;
   }
 
+  public async readFileHandle(filename: string): Promise<File | null> {
+    const backend = await this.detectBackend();
+    if (backend !== "opfs") return null;
+    try {
+      const dir = await this.getOpfsDir();
+      const handle = await dir.getFileHandle(filename);
+      const file = await handle.getFile();
+      return file.size > 0 ? file : null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Retourne un handle `File` OPFS paresseux (0 octet chargé en RAM JS)
+   * si l'image Debian 12 est déjà présente en cache local.
+   */
+  public async getCachedDiskFile(expectedUrl?: string): Promise<{
+    file: File;
+    meta: CachedAssetMeta | null;
+  } | null> {
+    const file = await this.readFileHandle(STORAGE_FILES.diskImage);
+    if (!file) return null;
+
+    const meta = await this.readJson<CachedAssetMeta>(STORAGE_FILES.diskMeta);
+    const isOffline =
+      typeof navigator !== "undefined" && navigator.onLine === false;
+
+    if (!expectedUrl || meta?.sourceUrl === expectedUrl || isOffline) {
+      return { file, meta };
+    }
+    return null;
+  }
+
+  /**
+   * Récupère la taille distante via HTTP HEAD pour activer le streaming Range `async: true`.
+   */
+  public async probeRemoteFileSize(url: string): Promise<number | null> {
+    try {
+      const res = await fetch(url, {
+        method: "HEAD",
+        mode: "cors",
+        credentials: "omit",
+      });
+      if (!res.ok) return null;
+      const len = res.headers.get("content-length");
+      const parsed = len ? Number.parseInt(len, 10) : NaN;
+      return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+    } catch {
+      return null;
+    }
+  }
+
   public async readBuffer(filename: string): Promise<ArrayBuffer | null> {
     const backend = await this.detectBackend();
     if (backend === "opfs") {
@@ -501,37 +554,84 @@ class OPFSStorageManager {
 
   /**
    * Met en cache une image disque Debian fournie localement par l'utilisateur
-   * afin qu'elle reste disponible hors-ligne aux rechargements suivants.
+   * en streaming dans OPFS (sans charger 1,5 Go en RAM JS) et renvoie un handle `File`.
    */
   public async cacheLocalDiskImage(
     file: File,
     onProgress?: (progress: AssetDownloadProgress) => void
-  ): Promise<ArrayBuffer> {
+  ): Promise<{ file: File }> {
+    const backend = await this.detectBackend();
     onProgress?.({
       assetName: file.name,
       loadedBytes: 0,
       totalBytes: file.size,
-      percent: 10,
+      percent: 0,
       fromCache: false,
     });
-    const buffer = await file.arrayBuffer();
-    await this.writeBuffer(STORAGE_FILES.diskImage, buffer);
-    await this.writeJson(STORAGE_FILES.diskMeta, {
-      sourceUrl: `local://${file.name}`,
-      label: file.name,
-      sizeBytes: buffer.byteLength,
-      sha256: null,
-      updatedAt: new Date().toISOString(),
-    } satisfies CachedAssetMeta);
-    void this.requestPersistence();
+
+    if (backend === "opfs" && typeof file.stream === "function") {
+      try {
+        const dir = await this.getOpfsDir();
+        const handle = await dir.getFileHandle(STORAGE_FILES.diskImage, {
+          create: true,
+        });
+        const writable = await handle.createWritable();
+        const reader = file.stream().getReader();
+        let loadedBytes = 0;
+
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (!value || value.byteLength === 0) continue;
+            await writable.write(
+              value.buffer.slice(
+                value.byteOffset,
+                value.byteOffset + value.byteLength
+              ) as ArrayBuffer
+            );
+            loadedBytes += value.byteLength;
+            onProgress?.({
+              assetName: file.name,
+              loadedBytes,
+              totalBytes: file.size,
+              percent:
+                file.size > 0
+                  ? Math.min(100, Math.round((loadedBytes / file.size) * 100))
+                  : null,
+              fromCache: false,
+            });
+          }
+          await writable.close();
+        } catch (err) {
+          await writable.abort().catch(() => undefined);
+          throw err;
+        }
+
+        await this.writeJson(STORAGE_FILES.diskMeta, {
+          sourceUrl: `local://${file.name}`,
+          label: file.name,
+          sizeBytes: file.size,
+          sha256: null,
+          updatedAt: new Date().toISOString(),
+        } satisfies CachedAssetMeta);
+        void this.requestPersistence();
+
+        const cachedFile = await handle.getFile();
+        return { file: cachedFile };
+      } catch {
+        // Repli propre : utilise directement le File local en mode async: true (0 Go RAM)
+      }
+    }
+
     onProgress?.({
       assetName: file.name,
-      loadedBytes: buffer.byteLength,
-      totalBytes: buffer.byteLength,
+      loadedBytes: file.size,
+      totalBytes: file.size,
       percent: 100,
       fromCache: false,
     });
-    return buffer;
+    return { file };
   }
 
   public async cacheLocalInitialState(file: File): Promise<ArrayBuffer> {

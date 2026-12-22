@@ -242,8 +242,9 @@ export default function TerminalWorkspaceClient() {
   );
 
   /**
-   * Prépare tous les assets depuis OPFS (ou télécharge en streaming puis met en cache OPFS)
-   * avant de lancer la VM Debian 12.
+   * Prépare les BIOS et démarre immédiatement la VM Debian 12 en mode léger :
+   * - Si déjà en cache OPFS -> lecture directe du `File` en mode `async: true` (0 Mo de RAM disque, 100% hors-ligne)
+   * - Sinon -> streaming HTTP `Range` à la demande (`async: true`, démarre en ~2s sans télécharger 1,5 Go d'un coup)
    */
   const hydrateFromOpfsAndBoot = useCallback(
     async (params: {
@@ -256,8 +257,10 @@ export default function TerminalWorkspaceClient() {
       setErrorMessage(null);
       void opfsStorage.requestPersistence();
 
-      const hasCached = await opfsStorage.hasCachedDiskImage();
-      if (!hasCached && !params.imageUrl) {
+      const cachedDiskFile = await opfsStorage.getCachedDiskFile(
+        params.imageUrl
+      );
+      if (!cachedDiskFile && !params.imageUrl) {
         setStatus("needs-image");
         setStatusDetail(
           "Aucune image disque Debian 12 i386 en cache OPFS ni URL CDN configurée."
@@ -268,20 +271,42 @@ export default function TerminalWorkspaceClient() {
       try {
         setStatus("downloading-assets");
         setStatusDetail(
-          hasCached
-            ? "Chargement de l'image Debian 12 depuis le cache local OPFS..."
-            : "Téléchargement de l'environnement Linux pour utilisation hors-ligne..."
+          cachedDiskFile
+            ? "Ouverture de l'image Debian 12 depuis le cache local OPFS..."
+            : "Connexion au streaming disque Debian 12 (HTTP Range)..."
         );
 
-        const [biosAssets, diskResult] = await Promise.all([
-          opfsStorage.ensureBiosAssets(),
-          opfsStorage.ensureDebianImage({
-            url: params.imageUrl,
-            expectedSizeBytes: runtimeConfig.debianImageSizeBytes,
-            expectedSha256: runtimeConfig.debianImageSha256,
-            onProgress: (p) => setDownloadProgress(p),
-          }),
-        ]);
+        const biosAssets = await opfsStorage.ensureBiosAssets();
+
+        let diskMedia: Pick<VMBootMedia, "hdaFile" | "hdaUrl" | "hdaSizeBytes">;
+        if (cachedDiskFile) {
+          setDownloadProgress({
+            assetName:
+              cachedDiskFile.meta?.label || "Debian 12 (Bookworm) i386",
+            loadedBytes: cachedDiskFile.file.size,
+            totalBytes: cachedDiskFile.file.size,
+            percent: 100,
+            fromCache: true,
+          });
+          diskMedia = {
+            hdaFile: cachedDiskFile.file,
+            hdaSizeBytes: cachedDiskFile.file.size,
+          };
+        } else {
+          const isConfiguredDefault =
+            params.imageUrl === runtimeConfig.debianImageUrl;
+          const knownSize = isConfiguredDefault
+            ? runtimeConfig.debianImageSizeBytes
+            : null;
+          const effectiveSizeBytes =
+            knownSize ??
+            (await opfsStorage.probeRemoteFileSize(params.imageUrl));
+
+          diskMedia = {
+            hdaUrl: params.imageUrl,
+            hdaSizeBytes: effectiveSizeBytes,
+          };
+        }
 
         await refreshOfflineReadiness();
 
@@ -299,7 +324,7 @@ export default function TerminalWorkspaceClient() {
 
             await startVM(
               {
-                hdaBuffer: diskResult.buffer,
+                ...diskMedia,
                 stateBuffer: saved.buffer,
                 biosBuffer: biosAssets.biosBuffer,
                 vgaBiosBuffer: biosAssets.vgaBiosBuffer,
@@ -328,7 +353,7 @@ export default function TerminalWorkspaceClient() {
 
         await startVM(
           {
-            hdaBuffer: diskResult.buffer,
+            ...diskMedia,
             stateBuffer: initStateBuffer,
             biosBuffer: biosAssets.biosBuffer,
             vgaBiosBuffer: biosAssets.vgaBiosBuffer,
@@ -342,7 +367,7 @@ export default function TerminalWorkspaceClient() {
         const msg =
           err instanceof Error
             ? err.message
-            : "Impossible de préparer l'environnement Debian dans OPFS.";
+            : "Impossible de préparer l'environnement Debian.";
         setStatus("error");
         setErrorMessage(msg);
       }
@@ -461,7 +486,11 @@ export default function TerminalWorkspaceClient() {
         if (controllerRef.current && status === "ready") {
           await controllerRef.current.restoreState(parsed.stateBuffer);
           flashFeedback("Session importée et restaurée à chaud");
-        } else if (bootMediaRef.current?.hdaBuffer) {
+        } else if (
+          bootMediaRef.current?.hdaFile ||
+          bootMediaRef.current?.hdaBuffer ||
+          bootMediaRef.current?.hdaUrl
+        ) {
           await startVM(
             {
               ...bootMediaRef.current,
@@ -645,7 +674,7 @@ export default function TerminalWorkspaceClient() {
         `Mise en cache OPFS de ${diskFile.name} pour utilisation hors-ligne...`
       );
       try {
-        const [biosAssets, hdaBuffer] = await Promise.all([
+        const [biosAssets, cachedDisk] = await Promise.all([
           opfsStorage.ensureBiosAssets(),
           opfsStorage.cacheLocalDiskImage(diskFile, (p) =>
             setDownloadProgress(p)
@@ -657,7 +686,8 @@ export default function TerminalWorkspaceClient() {
         await refreshOfflineReadiness();
 
         await startVM({
-          hdaBuffer,
+          hdaFile: cachedDisk.file,
+          hdaSizeBytes: cachedDisk.file.size,
           stateBuffer,
           biosBuffer: biosAssets.biosBuffer,
           vgaBiosBuffer: biosAssets.vgaBiosBuffer,
