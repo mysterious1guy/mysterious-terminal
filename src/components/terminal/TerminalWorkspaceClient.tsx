@@ -6,7 +6,6 @@ import {
   ArrowLeft,
   CheckCircle2,
   Download,
-  HardDrive,
   Loader2,
   Maximize2,
   RotateCcw,
@@ -814,33 +813,29 @@ export default function TerminalWorkspaceClient() {
         </div>
 
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-          {/* Badge statut clair : En ligne (Relais actif) / Prêt hors-ligne */}
-          <span
-            className="inline-flex items-center gap-1.5 text-[11px] font-medium px-2.5 py-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)]"
-            title={relayReason}
-          >
-            {connectivity === "online-relay-active" ? (
-              <>
-                <Wifi className="w-3.5 h-3.5 text-emerald-500" />
-                <span className="hidden md:inline">En ligne (Relais actif)</span>
-              </>
-            ) : connectivity === "offline-ready" || isOfflineReady ? (
-              <>
-                <HardDrive className="w-3.5 h-3.5 text-emerald-500" />
-                <span className="hidden md:inline">Prêt hors-ligne</span>
-              </>
-            ) : connectivity === "checking" ? (
-              <>
-                <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--text-muted)]" />
-                <span className="hidden md:inline">Vérification...</span>
-              </>
-            ) : (
-              <>
-                <WifiOff className="w-3.5 h-3.5 text-amber-500" />
-                <span className="hidden md:inline">Mode local</span>
-              </>
-            )}
-          </span>
+          {/* Badge statut : "Mode local" uniquement si hors-ligne, "En ligne (Relais actif)" si relais connecté */}
+          {(!isOnline || connectivity === "online-relay-active") && (
+            <span
+              className="inline-flex items-center gap-1.5 text-[11px] font-medium px-2.5 py-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)]"
+              title={
+                !isOnline
+                  ? "Aucune connexion Internet détectée — mode local actif"
+                  : relayReason
+              }
+            >
+              {!isOnline ? (
+                <>
+                  <WifiOff className="w-3.5 h-3.5 text-amber-500" />
+                  <span className="hidden md:inline">Mode local</span>
+                </>
+              ) : (
+                <>
+                  <Wifi className="w-3.5 h-3.5 text-emerald-500" />
+                  <span className="hidden md:inline">En ligne (Relais actif)</span>
+                </>
+              )}
+            </span>
+          )}
 
           {/* Bouton Installer PWA si éligible */}
           {canInstallPwa && (
