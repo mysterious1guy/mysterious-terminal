@@ -23,7 +23,7 @@ set -euo pipefail
 DEBIAN_SUITE="${DEBIAN_SUITE:-bookworm}"
 DEBIAN_ARCH="i386"
 DEBIAN_MIRROR="${DEBIAN_MIRROR:-http://deb.debian.org/debian}"
-IMAGE_SIZE_MB="${IMAGE_SIZE_MB:-1024}"
+IMAGE_SIZE_MB="${IMAGE_SIZE_MB:-1536}"
 OUTPUT_DIR="${OUTPUT_DIR:-./debian-build}"
 IMAGE_NAME="${IMAGE_NAME:-debian12-bookworm-i386.img}"
 IMAGE_PATH="${OUTPUT_DIR}/${IMAGE_NAME}"
@@ -83,7 +83,7 @@ if [[ ! -b "${PART_DEV}" ]]; then
   exit 1
 fi
 
-mkfs.ext4 -F -L "DEBIAN12" "${PART_DEV}"
+mkfs.ext4 -F -m 1 -L "DEBIAN12" "${PART_DEV}"
 ROOT_UUID="$(blkid -s UUID -o value "${PART_DEV}")"
 mount "${PART_DEV}" "${MOUNT_DIR}"
 
@@ -150,6 +150,9 @@ update-locale LANG=fr_FR.UTF-8
 
 # Mot de passe root temporaire (immédiatement remplacé par le formulaire au démarrage)
 echo "root:debian" | chpasswd
+
+# Libère le cache APT issu de debootstrap avant d'installer le noyau et l'initramfs
+apt-get clean
 
 # Installation du noyau 32-bit x86 (i686) et GRUB PC (SeaBIOS compatible v86)
 # Note : gcc, python3, git, vim ne sont volontairement PAS préinstallés afin que
