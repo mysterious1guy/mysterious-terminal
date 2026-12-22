@@ -173,16 +173,23 @@ EOF_AGENT
   (setsid /bin/bash /run/mt-agent.sh </dev/null >/dev/null 2>&1 &)
 fi
 
-# 6. Réseau non-bloquant (si interface virtio/ne2k présente)
+# 6. Réseau non-bloquant (ne2k-pci / virtio -> DHCP v86 + repli statique 192.168.86.100/24)
 ${
   hasNetworkRelay
     ? `(
+  modprobe ne2k-pci 2>/dev/null || true
   for iface in $(ls /sys/class/net 2>/dev/null | grep -v '^lo$'); do
     ip link set dev "$iface" up 2>/dev/null || ifconfig "$iface" up 2>/dev/null || true
     if command -v dhclient >/dev/null 2>&1; then
-      dhclient -nw "$iface" >/dev/null 2>&1 || true
+      dhclient -1 -nw "$iface" >/dev/null 2>&1 || true
     elif command -v udhcpc >/dev/null 2>&1; then
       udhcpc -b -q -i "$iface" >/dev/null 2>&1 || true
+    fi
+    sleep 2
+    if ! ip -4 addr show dev "$iface" 2>/dev/null | grep -q 'inet '; then
+      ip addr replace 192.168.86.100/24 dev "$iface" 2>/dev/null || true
+      ip route replace default via 192.168.86.1 dev "$iface" 2>/dev/null || true
+      printf 'nameserver 192.168.86.1\\n' > /etc/resolv.conf 2>/dev/null || true
     fi
   done
 ) >/dev/null 2>&1 &`
@@ -333,8 +340,25 @@ for p in $(ps -t ttyS0 -o pid= 2>/dev/null); do kill -WINCH "$p" 2>/dev/null || 
  * S'assure que le hook ~/.bash_logout (fermeture de fenêtre sur exit) et l'autologin
  * utilisateur sur ttyS0 sont bien installés, y compris pour les sessions OPFS restaurées.
  */
-export function buildEnsureExitHookScript(username: string): string {
+export function buildEnsureExitHookScript(
+  username: string,
+  hasNetworkRelay = false
+): string {
   const safeUser = posixSingleQuote(username.trim());
+  const netSnippet = hasNetworkRelay
+    ? `
+(
+  modprobe ne2k-pci 2>/dev/null || true
+  for iface in $(ls /sys/class/net 2>/dev/null | grep -v '^lo$'); do
+    ip link set dev "$iface" up 2>/dev/null || ifconfig "$iface" up 2>/dev/null || true
+    if ! ip -4 addr show dev "$iface" 2>/dev/null | grep -q 'inet '; then
+      ip addr replace 192.168.86.100/24 dev "$iface" 2>/dev/null || true
+      ip route replace default via 192.168.86.1 dev "$iface" 2>/dev/null || true
+      printf 'nameserver 192.168.86.1\\n' > /etc/resolv.conf 2>/dev/null || true
+    fi
+  done
+) >/dev/null 2>&1 &`
+    : "";
   return `MT_USER=${safeUser}
 USER_HOME=$(getent passwd "$MT_USER" | cut -d: -f6)
 [ -n "$USER_HOME" ] || USER_HOME="/home/$MT_USER"
@@ -354,8 +378,8 @@ if ! grep -q -- "--autologin $MT_USER" /etc/systemd/system/serial-getty@ttyS0.se
 ExecStart=
 ExecStart=-/sbin/agetty --autologin $MT_USER --noclear %I 115200,38400,9600 vt220
 EOF_GETTY
-  systemctl daemon-reload >/dev/null 2>&1 || true
-fi
+  (systemctl daemon-reload >/dev/null 2>&1 &)
+fi${netSnippet}
 `;
 }
 

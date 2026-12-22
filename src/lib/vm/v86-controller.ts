@@ -244,7 +244,8 @@ export class V86DebianController {
 
     if (effectiveRelayUrl) {
       options.net_device = {
-        type: "virtio",
+        // ne2k correspond exactement au périphérique PCI présent dans debian12-init.state.gz et les snapshots OPFS
+        type: "ne2k",
         relay_url: effectiveRelayUrl,
         dns_method: effectiveRelayUrl === "fetch" ? "static" : "doh",
         masquerade: true,
@@ -331,7 +332,10 @@ export class V86DebianController {
                 this.emulator.serial0_send("\x0c");
                 if (this.credentials) {
                   void this.sendControlScript(
-                    buildEnsureExitHookScript(this.credentials.username),
+                    buildEnsureExitHookScript(
+                      this.credentials.username,
+                      this.hasNetworkRelay
+                    ),
                     10_000
                   );
                 }
