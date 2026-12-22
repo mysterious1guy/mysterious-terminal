@@ -1,0 +1,962 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Link from "next/link";
+import {
+  ArrowLeft,
+  CheckCircle2,
+  Download,
+  HardDrive,
+  Loader2,
+  Maximize2,
+  RotateCcw,
+  Save,
+  Settings,
+  ShieldCheck,
+  Terminal as TerminalIcon,
+  Upload,
+  Wifi,
+  WifiOff,
+} from "lucide-react";
+import { getVMRuntimeConfig } from "@/lib/config";
+import { opfsStorage } from "@/lib/storage/opfs-storage";
+import {
+  createSessionExportBlob,
+  parseImportedSessionFile,
+  triggerBrowserDownload,
+} from "@/lib/storage/session-portability";
+import { checkRelayConnectivity } from "@/lib/vm/relay-health";
+import { V86DebianController } from "@/lib/vm/v86-controller";
+import {
+  loadLaunchIntent,
+  saveUserPreferences,
+} from "@/lib/vm/session-intent";
+import { usePwa } from "@/components/pwa/PwaContext";
+import { useTheme } from "@/components/theme/ThemeContext";
+import { ThemeToggleButton } from "@/components/theme/ThemeToggleButton";
+import { SettingsDrawer } from "@/components/settings/SettingsDrawer";
+import type {
+  AssetDownloadProgress,
+  ConnectivityStatus,
+  HotUpdateResult,
+  NetworkRelayType,
+  TerminalGeometry,
+  VMBootMedia,
+  VMLifecycleStatus,
+} from "@/types/vm";
+import {
+  DebianTerminalView,
+  type DebianTerminalViewHandle,
+} from "./DebianTerminalView";
+
+const AUTO_SAVE_INTERVAL_MS = 180_000; // Sauvegarde automatique toutes les 3 minutes
+
+function formatClockTime(iso: string): string {
+  try {
+    return new Date(iso).toLocaleTimeString("fr-FR", {
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  } catch {
+    return "";
+  }
+}
+
+export default function TerminalWorkspaceClient() {
+  const runtimeConfig = useMemo(() => getVMRuntimeConfig(), []);
+  const initialIntent = useMemo(() => loadLaunchIntent(), []);
+  const { theme, keepDebianClassicBg } = useTheme();
+  const {
+    isOnline,
+    isOfflineReady,
+    canInstallPwa,
+    promptInstallPwa,
+    refreshOfflineReadiness,
+  } = usePwa();
+
+  const controllerRef = useRef<V86DebianController | null>(null);
+  const terminalHandleRef = useRef<DebianTerminalViewHandle | null>(null);
+  const bootMediaRef = useRef<VMBootMedia | null>(null);
+  const importInputRef = useRef<HTMLInputElement | null>(null);
+
+  const [credentials, setCredentials] = useState(initialIntent.credentials);
+  const [status, setStatus] = useState<VMLifecycleStatus>("idle");
+  const [statusDetail, setStatusDetail] = useState(
+    "Préparation du moteur WebAssembly v86..."
+  );
+  const [bootLogs, setBootLogs] = useState("");
+  const [downloadProgress, setDownloadProgress] =
+    useState<AssetDownloadProgress | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [relayUrl, setRelayUrl] = useState(
+    initialIntent.customRelayUrl || runtimeConfig.networkRelayUrl
+  );
+  const [relayType, setRelayType] = useState<NetworkRelayType>(
+    initialIntent.customRelayType || runtimeConfig.networkRelayType
+  );
+  const [connectivity, setConnectivity] =
+    useState<ConnectivityStatus>("checking");
+  const [relayReason, setRelayReason] = useState("Vérification réseau...");
+  const [isCrossOriginIsolated, setIsCrossOriginIsolated] = useState(false);
+
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [isSavingSession, setIsSavingSession] = useState(false);
+  const [lastSavedAt, setLastSavedAt] = useState<string | null>(null);
+  const [actionFeedback, setActionFeedback] = useState<string | null>(null);
+
+  const flashFeedback = useCallback((msg: string) => {
+    setActionFeedback(msg);
+    window.setTimeout(() => {
+      setActionFeedback((cur) => (cur === msg ? null : cur));
+    }, 3200);
+  }, []);
+
+  useEffect(() => {
+    setIsCrossOriginIsolated(Boolean(window.crossOriginIsolated));
+  }, []);
+
+  // Vérification non-bloquante de la connectivité et du relais WebSocket
+  useEffect(() => {
+    let cancelled = false;
+    const probe = async () => {
+      if (!isOnline) {
+        if (!cancelled) {
+          setConnectivity("offline-ready");
+          setRelayReason(
+            isOfflineReady
+              ? "Mode avion / hors-ligne actif (cache OPFS prêt)"
+              : "Navigateur hors-ligne"
+          );
+        }
+        return;
+      }
+
+      if (!relayUrl) {
+        if (!cancelled) {
+          setConnectivity(isOfflineReady ? "offline-ready" : "online-no-relay");
+          setRelayReason(
+            isOfflineReady
+              ? "Prêt hors-ligne (aucun relais réseau configuré)"
+              : "Aucun relais réseau configuré"
+          );
+        }
+        return;
+      }
+
+      setConnectivity("checking");
+      const result = await checkRelayConnectivity(relayUrl, relayType);
+      if (cancelled) return;
+
+      if (result.reachable) {
+        setConnectivity("online-relay-active");
+        setRelayReason(
+          result.latencyMs !== null
+            ? `Relais actif (${result.latencyMs} ms)`
+            : "Relais actif"
+        );
+      } else {
+        setConnectivity(isOfflineReady ? "offline-ready" : "online-no-relay");
+        setRelayReason(result.reason);
+      }
+    };
+
+    void probe();
+    return () => {
+      cancelled = true;
+    };
+  }, [isOnline, isOfflineReady, relayType, relayUrl]);
+
+  const startVM = useCallback(
+    async (
+      media: VMBootMedia,
+      overrideCredentials = credentials,
+      overrideRelayUrl?: string,
+      overrideRelayType?: NetworkRelayType
+    ) => {
+      bootMediaRef.current = media;
+      setBootLogs("");
+      setErrorMessage(null);
+
+      if (controllerRef.current) {
+        await controllerRef.current.destroy();
+        controllerRef.current = null;
+      }
+
+      terminalHandleRef.current?.reset();
+
+      const controller = new V86DebianController({
+        onStatusChange: (nextStatus, detail) => {
+          setStatus(nextStatus);
+          setStatusDetail(detail);
+        },
+        onSerialOutput: (text) => {
+          terminalHandleRef.current?.write(text);
+        },
+        onBootLog: (chunk) => {
+          setBootLogs((prev) => {
+            const combined = prev + chunk;
+            return combined.length > 24_000
+              ? combined.slice(-24_000)
+              : combined;
+          });
+        },
+        onDownloadProgress: (progress) => {
+          setDownloadProgress(progress);
+        },
+        onReady: () => {
+          setDownloadProgress(null);
+          terminalHandleRef.current?.reset();
+          terminalHandleRef.current?.focus();
+        },
+        onError: (msg) => {
+          setErrorMessage(msg);
+        },
+      });
+
+      controllerRef.current = controller;
+
+      const geometry = terminalHandleRef.current?.getGeometry() ?? {
+        cols: 100,
+        rows: 30,
+      };
+
+      try {
+        await controller.start({
+          runtimeConfig,
+          media,
+          credentials: overrideCredentials,
+          geometry,
+          relayUrl: overrideRelayUrl ?? relayUrl,
+          relayType: overrideRelayType ?? relayType,
+        });
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : "Erreur inattendue au démarrage de v86.";
+        setStatus("error");
+        setErrorMessage(msg);
+      }
+    },
+    [credentials, relayType, relayUrl, runtimeConfig]
+  );
+
+  /**
+   * Prépare tous les assets depuis OPFS (ou télécharge en streaming puis met en cache OPFS)
+   * avant de lancer la VM Debian 12.
+   */
+  const hydrateFromOpfsAndBoot = useCallback(
+    async (params: {
+      imageUrl: string;
+      stateUrl: string;
+      resumeSavedSession: boolean;
+      overrideRelayUrl?: string;
+      overrideRelayType?: NetworkRelayType;
+    }) => {
+      setErrorMessage(null);
+      void opfsStorage.requestPersistence();
+
+      const hasCached = await opfsStorage.hasCachedDiskImage();
+      if (!hasCached && !params.imageUrl) {
+        setStatus("needs-image");
+        setStatusDetail(
+          "Aucune image disque Debian 12 i386 en cache OPFS ni URL CDN configurée."
+        );
+        return;
+      }
+
+      try {
+        setStatus("downloading-assets");
+        setStatusDetail(
+          hasCached
+            ? "Chargement de l'image Debian 12 depuis le cache local OPFS..."
+            : "Téléchargement de l'environnement Linux pour utilisation hors-ligne..."
+        );
+
+        const [biosAssets, diskResult] = await Promise.all([
+          opfsStorage.ensureBiosAssets(),
+          opfsStorage.ensureDebianImage({
+            url: params.imageUrl,
+            expectedSizeBytes: runtimeConfig.debianImageSizeBytes,
+            expectedSha256: runtimeConfig.debianImageSha256,
+            onProgress: (p) => setDownloadProgress(p),
+          }),
+        ]);
+
+        await refreshOfflineReadiness();
+
+        // 1. Reprise d'une session utilisateur sauvegardée dans OPFS
+        if (params.resumeSavedSession) {
+          const saved = await opfsStorage.loadUserSession();
+          if (saved) {
+            const restoredCreds = {
+              ...credentials,
+              username: saved.metadata.username,
+              hostname: saved.metadata.hostname,
+            };
+            setCredentials(restoredCreds);
+            setLastSavedAt(saved.metadata.updatedAt);
+
+            await startVM(
+              {
+                hdaBuffer: diskResult.buffer,
+                stateBuffer: saved.buffer,
+                biosBuffer: biosAssets.biosBuffer,
+                vgaBiosBuffer: biosAssets.vgaBiosBuffer,
+                isSavedUserSession: true,
+              },
+              restoredCreds,
+              params.overrideRelayUrl,
+              params.overrideRelayType
+            );
+            return;
+          }
+        }
+
+        // 2. Sinon, tente le snapshot mémoire de démarrage rapide (avec fallback boot complet)
+        let initStateBuffer: ArrayBuffer | undefined;
+        if (params.stateUrl) {
+          setStatusDetail("Vérification du snapshot de démarrage rapide...");
+          const fetchedState = await opfsStorage.ensureInitialState({
+            url: params.stateUrl,
+            onProgress: (p) => setDownloadProgress(p),
+          });
+          if (fetchedState) {
+            initStateBuffer = fetchedState;
+          }
+        }
+
+        await startVM(
+          {
+            hdaBuffer: diskResult.buffer,
+            stateBuffer: initStateBuffer,
+            biosBuffer: biosAssets.biosBuffer,
+            vgaBiosBuffer: biosAssets.vgaBiosBuffer,
+            isSavedUserSession: false,
+          },
+          credentials,
+          params.overrideRelayUrl,
+          params.overrideRelayType
+        );
+      } catch (err) {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : "Impossible de préparer l'environnement Debian dans OPFS.";
+        setStatus("error");
+        setErrorMessage(msg);
+      }
+    },
+    [credentials, refreshOfflineReadiness, runtimeConfig, startVM]
+  );
+
+  const handleTerminalMount = useCallback(
+    (handle: DebianTerminalViewHandle) => {
+      terminalHandleRef.current = handle;
+
+      const effectiveImageUrl =
+        initialIntent.customImageUrl || runtimeConfig.debianImageUrl;
+      const effectiveStateUrl =
+        initialIntent.customStateUrl || runtimeConfig.debianStateUrl;
+
+      void hydrateFromOpfsAndBoot({
+        imageUrl: effectiveImageUrl,
+        stateUrl: effectiveStateUrl,
+        resumeSavedSession: initialIntent.resumeSavedSession,
+      });
+    },
+    [hydrateFromOpfsAndBoot, initialIntent, runtimeConfig]
+  );
+
+  // Sauvegarde manuelle & automatique de l'état mémoire v86 dans OPFS
+  const handleSaveSession = useCallback(
+    async (silent = false) => {
+      if (!controllerRef.current || status !== "ready" || isSavingSession) {
+        return;
+      }
+      setIsSavingSession(true);
+      try {
+        const stateBuffer = await controllerRef.current.saveState();
+        const meta = await opfsStorage.saveUserSession(stateBuffer, {
+          username: credentials.username,
+          hostname: credentials.hostname,
+        });
+        setLastSavedAt(meta.updatedAt);
+        if (!silent) {
+          flashFeedback("Session sauvegardée dans OPFS");
+        }
+      } catch (err) {
+        if (!silent) {
+          flashFeedback(
+            err instanceof Error
+              ? `Erreur sauvegarde : ${err.message}`
+              : "Échec de la sauvegarde OPFS"
+          );
+        }
+      } finally {
+        setIsSavingSession(false);
+      }
+    },
+    [
+      credentials.hostname,
+      credentials.username,
+      flashFeedback,
+      isSavingSession,
+      status,
+    ]
+  );
+
+  // Sauvegarde automatique périodique tant que la VM Debian tourne
+  useEffect(() => {
+    if (status !== "ready") return;
+    const timer = window.setInterval(() => {
+      void handleSaveSession(true);
+    }, AUTO_SAVE_INTERVAL_MS);
+    return () => window.clearInterval(timer);
+  }, [handleSaveSession, status]);
+
+  const handleExportSession = useCallback(async () => {
+    if (!controllerRef.current || status !== "ready") return;
+    setIsSavingSession(true);
+    try {
+      const stateBuffer = await controllerRef.current.saveState();
+      const { blob, filename } = await createSessionExportBlob(stateBuffer, {
+        username: credentials.username,
+        hostname: credentials.hostname,
+      });
+      triggerBrowserDownload(blob, filename);
+      flashFeedback(`Session exportée (${filename})`);
+    } catch (err) {
+      flashFeedback(
+        err instanceof Error
+          ? `Erreur export : ${err.message}`
+          : "Impossible d'exporter la session"
+      );
+    } finally {
+      setIsSavingSession(false);
+    }
+  }, [credentials.hostname, credentials.username, flashFeedback, status]);
+
+  const handleImportSessionFile = useCallback(
+    async (file: File) => {
+      try {
+        setIsSavingSession(true);
+        const parsed = await parseImportedSessionFile(file, {
+          username: credentials.username,
+          hostname: credentials.hostname,
+        });
+        await opfsStorage.saveUserSession(parsed.stateBuffer, {
+          username: parsed.metadata.username,
+          hostname: parsed.metadata.hostname,
+        });
+        setLastSavedAt(parsed.metadata.updatedAt);
+
+        const nextCreds = {
+          ...credentials,
+          username: parsed.metadata.username,
+          hostname: parsed.metadata.hostname,
+        };
+        setCredentials(nextCreds);
+
+        if (controllerRef.current && status === "ready") {
+          await controllerRef.current.restoreState(parsed.stateBuffer);
+          flashFeedback("Session importée et restaurée à chaud");
+        } else if (bootMediaRef.current?.hdaBuffer) {
+          await startVM(
+            {
+              ...bootMediaRef.current,
+              stateBuffer: parsed.stateBuffer,
+              isSavedUserSession: true,
+            },
+            nextCreds
+          );
+          flashFeedback("Session importée et démarrée");
+        } else {
+          flashFeedback(
+            "Session enregistrée dans OPFS (chargez l'image disque Debian pour la démarrer)"
+          );
+        }
+      } catch (err) {
+        flashFeedback(
+          err instanceof Error
+            ? `Import impossible : ${err.message}`
+            : "Fichier de session invalide"
+        );
+      } finally {
+        setIsSavingSession(false);
+      }
+    },
+    [credentials, flashFeedback, startVM, status]
+  );
+
+  // Mises à jour à chaud depuis le panneau Paramètres (sans fermer le terminal)
+  const handleHotUpdateUsername = useCallback(
+    async (nextUsername: string): Promise<HotUpdateResult> => {
+      if (!controllerRef.current) {
+        return {
+          ok: false,
+          channel: "ttyS1",
+          message: "VM Debian non démarrée.",
+        };
+      }
+      const res = await controllerRef.current.updateUsernameHot(
+        credentials.username,
+        nextUsername
+      );
+      if (res.ok) {
+        setCredentials((prev) => ({ ...prev, username: nextUsername }));
+        saveUserPreferences({ username: nextUsername });
+        flashFeedback(`Utilisateur renommé : ${nextUsername}`);
+      }
+      return res;
+    },
+    [credentials.username, flashFeedback]
+  );
+
+  const handleHotUpdateHostname = useCallback(
+    async (nextHostname: string): Promise<HotUpdateResult> => {
+      if (!controllerRef.current) {
+        return {
+          ok: false,
+          channel: "ttyS1",
+          message: "VM Debian non démarrée.",
+        };
+      }
+      const res = await controllerRef.current.updateHostnameHot(nextHostname);
+      if (res.ok) {
+        setCredentials((prev) => ({ ...prev, hostname: nextHostname }));
+        saveUserPreferences({ hostname: nextHostname });
+        flashFeedback(`Hostname mis à jour : ${nextHostname}`);
+      }
+      return res;
+    },
+    [flashFeedback]
+  );
+
+  const handleHotUpdatePasswords = useCallback(
+    async (params: {
+      userPassword?: string;
+      rootPassword?: string;
+    }): Promise<HotUpdateResult> => {
+      if (!controllerRef.current) {
+        return {
+          ok: false,
+          channel: "ttyS1",
+          message: "VM Debian non démarrée.",
+        };
+      }
+      const res = await controllerRef.current.updatePasswordsHot({
+        username: credentials.username,
+        userPassword: params.userPassword,
+        rootPassword: params.rootPassword,
+      });
+      if (res.ok) {
+        setCredentials((prev) => ({
+          ...prev,
+          userPassword: params.userPassword ?? prev.userPassword,
+          rootPassword: params.rootPassword ?? prev.rootPassword,
+        }));
+        flashFeedback("Mots de passe Debian mis à jour");
+      }
+      return res;
+    },
+    [credentials.username, flashFeedback]
+  );
+
+  const handleSaveRelayConfig = useCallback(
+    (
+      nextRelayUrl: string,
+      nextRelayType: NetworkRelayType,
+      restartNow: boolean
+    ) => {
+      setRelayUrl(nextRelayUrl);
+      setRelayType(nextRelayType);
+      saveUserPreferences({
+        customRelayUrl: nextRelayUrl,
+        customRelayType: nextRelayType,
+      });
+      flashFeedback("Configuration du relais enregistrée");
+
+      if (restartNow && bootMediaRef.current) {
+        setSettingsOpen(false);
+        void startVM(
+          bootMediaRef.current,
+          credentials,
+          nextRelayUrl,
+          nextRelayType
+        );
+      }
+    },
+    [credentials, flashFeedback, startVM]
+  );
+
+  const handleResetMachine = useCallback(async () => {
+    await opfsStorage.clearSavedSession();
+    setLastSavedAt(null);
+    flashFeedback("Session réinitialisée — redémarrage propre de Debian 12");
+
+    const effectiveImageUrl =
+      initialIntent.customImageUrl || runtimeConfig.debianImageUrl;
+    const effectiveStateUrl =
+      initialIntent.customStateUrl || runtimeConfig.debianStateUrl;
+
+    await hydrateFromOpfsAndBoot({
+      imageUrl: effectiveImageUrl,
+      stateUrl: effectiveStateUrl,
+      resumeSavedSession: false,
+    });
+  }, [flashFeedback, hydrateFromOpfsAndBoot, initialIntent, runtimeConfig]);
+
+  const handlePurgeAllCache = useCallback(async () => {
+    if (controllerRef.current) {
+      await controllerRef.current.destroy();
+      controllerRef.current = null;
+    }
+    await opfsStorage.clearAllCachedAssets();
+    await refreshOfflineReadiness();
+    bootMediaRef.current = null;
+    setLastSavedAt(null);
+    setStatus("needs-image");
+    setStatusDetail("Cache OPFS vidé. Rechargez ou téléchargez l'image Debian 12.");
+    setSettingsOpen(false);
+    flashFeedback("Cache OPFS entièrement vidé");
+  }, [flashFeedback, refreshOfflineReadiness]);
+
+  // Nettoyage propre de l'instance WASM lors du démontage de la page
+  useEffect(() => {
+    return () => {
+      void controllerRef.current?.destroy();
+      controllerRef.current = null;
+    };
+  }, []);
+
+  const handleUserInput = useCallback((data: string) => {
+    controllerRef.current?.sendInput(data);
+  }, []);
+
+  const handleResize = useCallback((geometry: TerminalGeometry) => {
+    controllerRef.current?.syncTerminalSize(geometry);
+  }, []);
+
+  const handleSelectLocalFiles = useCallback(
+    async (diskFile: File, stateFile?: File) => {
+      setStatus("downloading-assets");
+      setStatusDetail(
+        `Mise en cache OPFS de ${diskFile.name} pour utilisation hors-ligne...`
+      );
+      try {
+        const [biosAssets, hdaBuffer] = await Promise.all([
+          opfsStorage.ensureBiosAssets(),
+          opfsStorage.cacheLocalDiskImage(diskFile, (p) =>
+            setDownloadProgress(p)
+          ),
+        ]);
+        const stateBuffer = stateFile
+          ? await opfsStorage.cacheLocalInitialState(stateFile)
+          : undefined;
+        await refreshOfflineReadiness();
+
+        await startVM({
+          hdaBuffer,
+          stateBuffer,
+          biosBuffer: biosAssets.biosBuffer,
+          vgaBiosBuffer: biosAssets.vgaBiosBuffer,
+          isSavedUserSession: false,
+        });
+      } catch (err) {
+        setStatus("error");
+        setErrorMessage(
+          err instanceof Error
+            ? err.message
+            : "Impossible de lire le fichier local."
+        );
+      }
+    },
+    [refreshOfflineReadiness, startVM]
+  );
+
+  const handleSubmitCustomUrls = useCallback(
+    async (imageUrl: string, stateUrl?: string) => {
+      saveUserPreferences({
+        customImageUrl: imageUrl,
+        customStateUrl: stateUrl || "",
+      });
+      await hydrateFromOpfsAndBoot({
+        imageUrl,
+        stateUrl: stateUrl || "",
+        resumeSavedSession: false,
+      });
+    },
+    [hydrateFromOpfsAndBoot]
+  );
+
+  const handleRestart = useCallback(() => {
+    if (controllerRef.current && status === "ready") {
+      setBootLogs("");
+      terminalHandleRef.current?.reset();
+      controllerRef.current.restart();
+    } else if (bootMediaRef.current) {
+      void startVM(bootMediaRef.current);
+    }
+  }, [startVM, status]);
+
+  const handleSyncSize = useCallback(() => {
+    const geom = terminalHandleRef.current?.getGeometry();
+    if (geom) {
+      controllerRef.current?.syncTerminalSize(geom);
+      controllerRef.current?.sendInput("\x0c");
+      terminalHandleRef.current?.focus();
+    }
+  }, []);
+
+  const handleRetry = useCallback(() => {
+    const effectiveImageUrl =
+      initialIntent.customImageUrl || runtimeConfig.debianImageUrl;
+    const effectiveStateUrl =
+      initialIntent.customStateUrl || runtimeConfig.debianStateUrl;
+    void hydrateFromOpfsAndBoot({
+      imageUrl: effectiveImageUrl,
+      stateUrl: effectiveStateUrl,
+      resumeSavedSession: false,
+    });
+  }, [hydrateFromOpfsAndBoot, initialIntent, runtimeConfig]);
+
+  return (
+    <div className="h-screen w-screen flex flex-col overflow-hidden bg-[var(--bg-primary)] text-[var(--text-primary)]">
+      {/* Input caché pour l'import de session (.mt-session / .state) */}
+      <input
+        ref={importInputRef}
+        type="file"
+        accept=".mt-session,.state,.bin"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = "";
+          if (file) void handleImportSessionFile(file);
+        }}
+      />
+
+      {/* Barre supérieure compacte du terminal */}
+      <header className="h-12 shrink-0 px-3 sm:px-4 border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)] flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <Link
+            href="/"
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
+            title="Retour à l'accueil"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span className="hidden sm:inline">Accueil</span>
+          </Link>
+
+          <span className="h-4 w-px bg-[var(--border-subtle)]" />
+
+          <div className="flex items-center gap-2 min-w-0">
+            <TerminalIcon className="w-4 h-4 text-[var(--accent-primary)] shrink-0" />
+            <span className="font-terminal text-xs sm:text-sm font-semibold truncate">
+              {credentials.username}@{credentials.hostname}
+            </span>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+          {/* Badge statut clair : En ligne (Relais actif) / Prêt hors-ligne */}
+          <span
+            className="inline-flex items-center gap-1.5 text-[11px] font-medium px-2.5 py-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)]"
+            title={relayReason}
+          >
+            {connectivity === "online-relay-active" ? (
+              <>
+                <Wifi className="w-3.5 h-3.5 text-emerald-500" />
+                <span className="hidden md:inline">En ligne (Relais actif)</span>
+              </>
+            ) : connectivity === "offline-ready" || isOfflineReady ? (
+              <>
+                <HardDrive className="w-3.5 h-3.5 text-emerald-500" />
+                <span className="hidden md:inline">Prêt hors-ligne</span>
+              </>
+            ) : connectivity === "checking" ? (
+              <>
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--text-muted)]" />
+                <span className="hidden md:inline">Vérification...</span>
+              </>
+            ) : (
+              <>
+                <WifiOff className="w-3.5 h-3.5 text-amber-500" />
+                <span className="hidden md:inline">Mode local</span>
+              </>
+            )}
+          </span>
+
+          {/* Bouton Installer PWA si éligible */}
+          {canInstallPwa && (
+            <button
+              type="button"
+              onClick={() => void promptInstallPwa()}
+              className="hidden xl:inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-[var(--accent-contrast)] px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer"
+            >
+              Installer PWA
+            </button>
+          )}
+
+          {/* Sauvegarder dans OPFS */}
+          <button
+            type="button"
+            onClick={() => void handleSaveSession(false)}
+            disabled={status !== "ready" || isSavingSession}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--border-strong)] disabled:opacity-40 px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer"
+            title="Enregistrer l'état mémoire Debian dans OPFS"
+          >
+            {isSavingSession ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Save className="w-3.5 h-3.5" />
+            )}
+            <span className="hidden lg:inline">Sauvegarder</span>
+          </button>
+
+          {/* Exporter / Importer rapides */}
+          <button
+            type="button"
+            onClick={() => void handleExportSession()}
+            disabled={status !== "ready" || isSavingSession}
+            className="hidden sm:inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--border-strong)] disabled:opacity-40 px-2 py-1.5 text-xs font-medium transition-colors cursor-pointer"
+            title="Exporter la session (.mt-session)"
+          >
+            <Download className="w-3.5 h-3.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => importInputRef.current?.click()}
+            disabled={isSavingSession}
+            className="hidden sm:inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--border-strong)] disabled:opacity-40 px-2 py-1.5 text-xs font-medium transition-colors cursor-pointer"
+            title="Importer une session (.mt-session ou .state)"
+          >
+            <Upload className="w-3.5 h-3.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={handleSyncSize}
+            disabled={status !== "ready"}
+            className="hidden sm:inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--border-strong)] disabled:opacity-40 px-2 py-1.5 text-xs font-medium transition-colors cursor-pointer"
+            title="Synchroniser la taille du terminal (stty) et rafraîchir (Ctrl+L)"
+          >
+            <Maximize2 className="w-3.5 h-3.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={handleRestart}
+            disabled={status === "needs-image"}
+            className="hidden sm:inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--border-strong)] disabled:opacity-40 px-2 py-1.5 text-xs font-medium transition-colors cursor-pointer"
+            title="Redémarrer la machine Debian"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+          </button>
+
+          <ThemeToggleButton compact />
+
+          {/* Bouton Paramètres (ouvre le tiroir sans fermer la VM) */}
+          <button
+            type="button"
+            onClick={() => setSettingsOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-[var(--accent-contrast)] px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer"
+            title="Paramètres, Profil Debian à chaud & OPFS"
+          >
+            <Settings className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Paramètres</span>
+          </button>
+        </div>
+      </header>
+
+      {/* Zone terminal Debian plein écran */}
+      <main className="flex-1 min-h-0 flex flex-col">
+        <DebianTerminalView
+          status={status}
+          statusDetail={statusDetail}
+          bootLogs={bootLogs}
+          downloadProgress={downloadProgress}
+          errorMessage={errorMessage}
+          username={credentials.username}
+          hostname={credentials.hostname}
+          appTheme={theme}
+          keepDebianClassicBg={keepDebianClassicBg}
+          onTerminalMount={handleTerminalMount}
+          onUserInput={handleUserInput}
+          onResize={handleResize}
+          onSelectLocalFiles={(disk, state) => {
+            void handleSelectLocalFiles(disk, state);
+          }}
+          onSubmitCustomUrls={(img, st) => {
+            void handleSubmitCustomUrls(img, st);
+          }}
+          onRetry={handleRetry}
+        />
+      </main>
+
+      {/* Barre inférieure : raccourcis, auto-save & COOP/COEP */}
+      <footer className="h-7 shrink-0 px-3 sm:px-4 border-t border-[var(--border-subtle)] bg-[var(--bg-secondary)] text-[11px] text-[var(--text-muted)] flex items-center justify-between gap-3">
+        <div className="flex items-center gap-3 truncate">
+          <span>
+            <kbd className="px-1 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[10px]">
+              Ctrl+C
+            </kbd>{" "}
+            Copier si sélection / SIGINT
+          </span>
+          <span className="hidden sm:inline">·</span>
+          <span className="hidden sm:inline">
+            <kbd className="px-1 py-0.5 rounded bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[10px]">
+              Ctrl+V
+            </kbd>{" "}
+            Coller
+          </span>
+        </div>
+
+        <div className="flex items-center gap-3 shrink-0">
+          {actionFeedback ? (
+            <span className="inline-flex items-center gap-1 text-emerald-500 font-medium">
+              <CheckCircle2 className="w-3 h-3" />
+              {actionFeedback}
+            </span>
+          ) : lastSavedAt ? (
+            <span className="hidden sm:inline text-emerald-500/90">
+              Auto-save OPFS : {formatClockTime(lastSavedAt)}
+            </span>
+          ) : null}
+
+          <span className="hidden md:inline-flex items-center gap-1 font-terminal">
+            <ShieldCheck className="w-3 h-3 text-emerald-500" />
+            {isCrossOriginIsolated ? "SAB" : "WASM"} · {runtimeConfig.memoryMb}{" "}
+            Mo
+          </span>
+        </div>
+      </footer>
+
+      {/* Panneau latéral Paramètres (sans fermer ni interrompre le terminal) */}
+      <SettingsDrawer
+        open={settingsOpen}
+        onClose={() => {
+          setSettingsOpen(false);
+          terminalHandleRef.current?.focus();
+        }}
+        vmStatus={status}
+        currentUsername={credentials.username}
+        currentHostname={credentials.hostname}
+        currentRelayUrl={relayUrl}
+        currentRelayType={relayType}
+        lastSavedAt={lastSavedAt}
+        isSavingSession={isSavingSession}
+        onHotUpdateUsername={handleHotUpdateUsername}
+        onHotUpdateHostname={handleHotUpdateHostname}
+        onHotUpdatePasswords={handleHotUpdatePasswords}
+        onSaveRelayConfig={handleSaveRelayConfig}
+        onSaveSession={() => handleSaveSession(false)}
+        onExportSession={handleExportSession}
+        onTriggerImportSession={() => importInputRef.current?.click()}
+        onResetMachine={handleResetMachine}
+        onPurgeAllCache={handlePurgeAllCache}
+      />
+    </div>
+  );
+}

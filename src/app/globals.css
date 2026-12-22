@@ -1,0 +1,61 @@
+@import "tailwindcss";
+
+/*
+ * Mysterious Terminal — Double Thème Strict
+ * - Thème Clair  : Bleu foncé (#0A1D42) & Blanc (#FFFFFF)
+ * - Thème Sombre : Rouge (#DC2626 / #EF4444) & Noir (#070709)
+ */
+:root {
+  --bg-primary: #ffffff;
+  --bg-secondary: #f1f5fb;
+  --bg-elevated: #ffffff;
+  --text-primary: #0a1d42;
+  --text-secondary: #284273;
+  --text-muted: #516a96;
+  --accent-primary: #0d2b6b;
+  --accent-hover: #143d94;
+  --accent-contrast: #ffffff;
+  --border-subtle: #c8d6ee;
+  --border-strong: #0d2b6b;
+  --badge-bg: #e5eefc;
+  --badge-text: #0a1d42;
+  --terminal-debian-bg: #0c0c0c;
+  --terminal-debian-fg: #e5e5e5;
+}
+
+:root[data-theme="dark"] {
+  --bg-primary: #070709;
+  --bg-secondary: #12090b;
+  --bg-elevated: #170b0d;
+  --text-primary: #f8f5f5;
+  --text-secondary: #e2b8be;
+  --text-muted: #a6777e;
+  --accent-primary: #dc2626;
+  --accent-hover: #ef4444;
+  --accent-contrast: #ffffff;
+  --border-subtle: #3d1419;
+  --border-strong: #dc2626;
+  --badge-bg: #290b0f;
+  --badge-text: #fca5a5;
+  --terminal-debian-bg: #0c0c0c;
+  --terminal-debian-fg: #e5e5e5;
+}
+
+@layer base {
+  html,
+  body {
+    background-color: var(--bg-primary);
+    color: var(--text-primary);
+    font-family: var(--font-inter), system-ui, -apple-system, sans-serif;
+    min-height: 100%;
+    transition: background-color 150ms ease, color 150ms ease;
+  }
+
+  code,
+  pre,
+  kbd,
+  .font-terminal {
+    font-family: "DejaVu Sans Mono", "Ubuntu Mono", var(--font-mono), ui-monospace,
+      SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+}

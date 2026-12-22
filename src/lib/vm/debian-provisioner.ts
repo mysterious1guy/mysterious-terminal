@@ -1,0 +1,267 @@
+import type { TerminalGeometry, UserCredentials } from "@/types/vm";
+
+export const PROVISION_OK_MARKER = "__MT_PROVISION_OK__";
+export const CONTROL_OK_MARKER = "__MT_CTL_OK__";
+export const CONTROL_ERR_MARKER = "__MT_CTL_ERR__";
+export const PROBE_READY_MARKER = "__MT_SHELL_READY__";
+
+/**
+ * Encode une chaîne UTF-8 en Base64 sans dépendre de l'API Node Buffer,
+ * pour transmettre de façon 100% sûre des scripts ou mots de passe contenant
+ * n'importe quels caractères spéciaux sur un port série Linux.
+ */
+export function encodeUtf8ToBase64(input: string): string {
+  const bytes = new TextEncoder().encode(input);
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
+/**
+ * Échappement POSIX strict entre guillemets simples.
+ */
+export function posixSingleQuote(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+/**
+ * Construit le script d'initialisation root exécuté dans Debian 12 via ttyS0
+ * derrière l'écran de chargement, avant le basculement vers l'utilisateur.
+ */
+export function buildInitialProvisioningCommand(
+  credentials: UserCredentials,
+  geometry: TerminalGeometry,
+  hasNetworkRelay: boolean
+): string {
+  const safeUser = posixSingleQuote(credentials.username.trim());
+  const safeHost = posixSingleQuote(credentials.hostname.trim());
+  const safeUserPass = posixSingleQuote(credentials.userPassword);
+  const safeRootPass = posixSingleQuote(credentials.rootPassword);
+  const cols = Math.max(40, Math.min(300, Math.round(geometry.cols || 100)));
+  const rows = Math.max(12, Math.min(120, Math.round(geometry.rows || 30)));
+
+  const script = `#!/bin/sh
+set -u
+
+MT_USER=${safeUser}
+MT_HOST=${safeHost}
+MT_USER_PASS=${safeUserPass}
+MT_ROOT_PASS=${safeRootPass}
+
+# 1. Hostname & /etc/hosts (effet immédiat + persistance)
+printf '%s\\n' "$MT_HOST" > /etc/hostname
+hostname "$MT_HOST" 2>/dev/null || true
+if [ -f /etc/hosts ]; then
+  grep -v '^127\\.0\\.1\\.1[[:space:]]' /etc/hosts > /tmp/.mt_hosts || true
+  printf '127.0.1.1\\t%s\\n' "$MT_HOST" >> /tmp/.mt_hosts
+  mv /tmp/.mt_hosts /etc/hosts
+else
+  printf '127.0.0.1\\tlocalhost\\n127.0.1.1\\t%s\\n' "$MT_HOST" > /etc/hosts
+fi
+
+# 2. Création de l'utilisateur Debian authentique + groupe sudo
+if ! id -u "$MT_USER" >/dev/null 2>&1; then
+  useradd -m -s /bin/bash "$MT_USER" 2>/dev/null || adduser --disabled-password --gecos "" --shell /bin/bash "$MT_USER" >/dev/null 2>&1
+fi
+if getent group sudo >/dev/null 2>&1; then
+  usermod -aG sudo "$MT_USER" 2>/dev/null || true
+fi
+if [ -d /etc/sudoers.d ]; then
+  printf '%%sudo ALL=(ALL:ALL) ALL\\n' > /etc/sudoers.d/10-mysterious-sudo
+  chmod 0440 /etc/sudoers.d/10-mysterious-sudo
+fi
+
+# 3. Injection sécurisée des mots de passe (utilisateur + root) via chpasswd
+printf '%s:%s\\n%s:%s\\n' "root" "$MT_ROOT_PASS" "$MT_USER" "$MT_USER_PASS" | chpasswd
+
+# 4. Fidélité visuelle Debian 12 classique (prompt vert/bleu + TERM=xterm-256color)
+USER_HOME=$(getent passwd "$MT_USER" | cut -d: -f6)
+[ -n "$USER_HOME" ] || USER_HOME="/home/$MT_USER"
+mkdir -p "$USER_HOME"
+if [ ! -f "$USER_HOME/.bashrc" ] && [ -f /etc/skel/.bashrc ]; then
+  cp /etc/skel/.bashrc "$USER_HOME/.bashrc"
+fi
+touch "$USER_HOME/.bashrc"
+if ! grep -q "MT_DEBIAN_PROMPT" "$USER_HOME/.bashrc" 2>/dev/null; then
+  cat <<'EOF_BASHRC' >> "$USER_HOME/.bashrc"
+
+# MT_DEBIAN_PROMPT — Prompt Debian 12 standard
+export TERM=xterm-256color
+force_color_prompt=yes
+PS1='\\[\\033[01;32m\\]\\u@\\h\\[\\033[00m\\]:\\[\\033[01;34m\\]\\w\\[\\033[00m\\]\\$ '
+alias ls='ls --color=auto'
+alias grep='grep --color=auto'
+alias ll='ls -alF'
+alias la='ls -A'
+alias l='ls -CF'
+EOF_BASHRC
+fi
+chown -R "$MT_USER:$MT_USER" "$USER_HOME" 2>/dev/null || true
+
+mkdir -p /etc/profile.d
+cat <<'EOF_PROF' > /etc/profile.d/99-mysterious-tty.sh
+export TERM=xterm-256color
+EOF_PROF
+chmod 0644 /etc/profile.d/99-mysterious-tty.sh
+
+# 5. Agent de contrôle hors-bande sur /dev/ttyS1 (mises à jour à chaud depuis Paramètres)
+if [ -c /dev/ttyS1 ]; then
+  cat <<'EOF_AGENT' > /run/mt-agent.sh
+#!/bin/sh
+stty -F /dev/ttyS1 raw -echo 2>/dev/null || true
+while IFS= read -r line; do
+  case "$line" in
+    MTCMD:*)
+      payload="\${line#MTCMD:}"
+      if printf '%s' "$payload" | base64 -d | sh >/dev/null 2>&1; then
+        printf '${CONTROL_OK_MARKER}\\n' > /dev/ttyS1
+      else
+        printf '${CONTROL_ERR_MARKER}\\n' > /dev/ttyS1
+      fi
+      ;;
+  esac
+done < /dev/ttyS1
+EOF_AGENT
+  chmod 0700 /run/mt-agent.sh
+  if ! pgrep -f "/run/mt-agent.sh" >/dev/null 2>&1; then
+    nohup /run/mt-agent.sh >/dev/null 2>&1 &
+  fi
+fi
+
+# 6. Réseau non-bloquant (si interface virtio/ne2k présente)
+${
+  hasNetworkRelay
+    ? `(
+  for iface in $(ls /sys/class/net 2>/dev/null | grep -v '^lo$'); do
+    ip link set dev "$iface" up 2>/dev/null || ifconfig "$iface" up 2>/dev/null || true
+    if command -v dhclient >/dev/null 2>&1; then
+      dhclient -nw "$iface" >/dev/null 2>&1 || true
+    elif command -v udhcpc >/dev/null 2>&1; then
+      udhcpc -b -q -i "$iface" >/dev/null 2>&1 || true
+    fi
+  done
+) >/dev/null 2>&1 &`
+    : "# Mode hors-ligne / sans relais configuré : pas de requête DHCP forcée."
+}
+
+# 7. Géométrie ttyS0 + nettoyage traces
+stty -F /dev/ttyS0 rows ${rows} cols ${cols} 2>/dev/null || stty rows ${rows} cols ${cols} 2>/dev/null || true
+rm -f /root/.bash_history
+printf '\\n${PROVISION_OK_MARKER}\\n'
+`;
+
+  const encoded = encodeUtf8ToBase64(script);
+  // Utilise un script temporaire en RAM (/run) immédiatement supprimé après exécution
+  return (
+    `printf '%s' ${posixSingleQuote(encoded)} | base64 -d > /run/mt-init.sh` +
+    ` && chmod 700 /run/mt-init.sh && sh /run/mt-init.sh; rm -f /run/mt-init.sh\n`
+  );
+}
+
+/**
+ * Commande de bascule propre depuis root vers l'utilisateur configuré.
+ */
+export function buildSwitchToUserCommand(
+  username: string,
+  geometry: TerminalGeometry
+): string {
+  const cols = Math.max(40, Math.min(300, Math.round(geometry.cols || 100)));
+  const rows = Math.max(12, Math.min(120, Math.round(geometry.rows || 30)));
+  return `stty rows ${rows} cols ${cols} 2>/dev/null; export TERM=xterm-256color; history -c 2>/dev/null; exec su - ${posixSingleQuote(username.trim())}\n`;
+}
+
+/**
+ * Construit un payload d'agent hors-bande (`MTCMD:<base64>\n`) pour /dev/ttyS1.
+ */
+export function buildControlChannelPacket(shellScript: string): string {
+  return `MTCMD:${encodeUtf8ToBase64(shellScript)}\n`;
+}
+
+export function buildHotHostnameScript(newHostname: string): string {
+  const safeHost = posixSingleQuote(newHostname.trim());
+  return `set -e
+MT_HOST=${safeHost}
+printf '%s\\n' "$MT_HOST" > /etc/hostname
+hostname "$MT_HOST"
+if [ -f /etc/hosts ]; then
+  grep -v '^127\\.0\\.1\\.1[[:space:]]' /etc/hosts > /tmp/.mt_hosts || true
+  printf '127.0.1.1\\t%s\\n' "$MT_HOST" >> /tmp/.mt_hosts
+  mv /tmp/.mt_hosts /etc/hosts
+fi
+`;
+}
+
+export function buildHotPasswordScript(params: {
+  username?: string;
+  userPassword?: string;
+  rootPassword?: string;
+}): string {
+  const lines: string[] = ["set -e"];
+  if (params.rootPassword) {
+    lines.push(
+      `printf '%s:%s\\n' 'root' ${posixSingleQuote(params.rootPassword)} | chpasswd`
+    );
+  }
+  if (params.username && params.userPassword) {
+    lines.push(
+      `printf '%s:%s\\n' ${posixSingleQuote(params.username.trim())} ${posixSingleQuote(params.userPassword)} | chpasswd`
+    );
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+export function buildHotUsernamePrepareScript(
+  oldUsername: string,
+  newUsername: string
+): string {
+  const safeOld = posixSingleQuote(oldUsername.trim());
+  const safeNew = posixSingleQuote(newUsername.trim());
+  return `set -e
+OLD_U=${safeOld}
+NEW_U=${safeNew}
+if [ "$OLD_U" = "$NEW_U" ]; then exit 0; fi
+if id -u "$NEW_U" >/dev/null 2>&1; then exit 1; fi
+
+# 1. Crée le nouvel utilisateur Debian avec groupe sudo
+useradd -m -s /bin/bash "$NEW_U"
+if getent group sudo >/dev/null 2>&1; then
+  usermod -aG sudo "$NEW_U" 2>/dev/null || true
+fi
+
+# 2. Copie l'intégralité du répertoire personnel
+if [ -d "/home/$OLD_U" ]; then
+  cp -a "/home/$OLD_U/." "/home/$NEW_U/" 2>/dev/null || true
+  chown -R "$NEW_U:$NEW_U" "/home/$NEW_U"
+fi
+
+# 3. Préserve le hash de mot de passe réel depuis /etc/shadow (chpasswd -e)
+OLD_HASH=$(awk -F: -v u="$OLD_U" '$1==u {print $2; exit}' /etc/shadow)
+if [ -n "$OLD_HASH" ] && [ "$OLD_HASH" != "!" ] && [ "$OLD_HASH" != "*" ]; then
+  printf '%s:%s\\n' "$NEW_U" "$OLD_HASH" | chpasswd -e
+fi
+
+# 4. Autorisation ponctuelle pour basculer la session active vers le nouvel utilisateur
+if [ -d /etc/sudoers.d ]; then
+  printf '%s ALL=(root) NOPASSWD: /usr/bin/su - %s, /bin/su - %s\\n' "$OLD_U" "$NEW_U" "$NEW_U" > /etc/sudoers.d/99-mt-switch
+  chmod 0440 /etc/sudoers.d/99-mt-switch
+fi
+`;
+}
+
+export function buildHotUsernameCleanupScript(oldUsername: string): string {
+  const safeOld = posixSingleQuote(oldUsername.trim());
+  return `rm -f /etc/sudoers.d/99-mt-switch
+OLD_U=${safeOld}
+if id -u "$OLD_U" >/dev/null 2>&1; then
+  userdel -r "$OLD_U" >/dev/null 2>&1 || true
+fi
+`;
+}
+
+export function buildHotResizeScript(geometry: TerminalGeometry): string {
+  const cols = Math.max(40, Math.min(300, Math.round(geometry.cols || 100)));
+  const rows = Math.max(12, Math.min(120, Math.round(geometry.rows || 30)));
+  return `stty -F /dev/ttyS0 rows ${rows} cols ${cols} 2>/dev/null || true\n`;
+}

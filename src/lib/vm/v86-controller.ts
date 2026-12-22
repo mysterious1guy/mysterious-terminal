@@ -1,0 +1,802 @@
+import type { V86 as V86Instance, V86Options } from "v86";
+import { V86_LOCAL_ASSETS } from "@/lib/config";
+import type {
+  AssetDownloadProgress,
+  HotUpdateResult,
+  NetworkRelayType,
+  TerminalGeometry,
+  UserCredentials,
+  VMBootMedia,
+  VMLifecycleStatus,
+  VMRuntimeConfig,
+} from "@/types/vm";
+import {
+  CONTROL_ERR_MARKER,
+  CONTROL_OK_MARKER,
+  PROBE_READY_MARKER,
+  PROVISION_OK_MARKER,
+  buildControlChannelPacket,
+  buildHotHostnameScript,
+  buildHotPasswordScript,
+  buildHotResizeScript,
+  buildHotUsernameCleanupScript,
+  buildHotUsernamePrepareScript,
+  buildInitialProvisioningCommand,
+  buildSwitchToUserCommand,
+  posixSingleQuote,
+} from "./debian-provisioner";
+import { loadV86Constructor } from "./load-v86";
+import { normalizeV86RelayUrl } from "./session-intent";
+
+export interface V86ControllerCallbacks {
+  onStatusChange?: (status: VMLifecycleStatus, detail: string) => void;
+  onSerialOutput?: (text: string) => void;
+  onBootLog?: (chunk: string) => void;
+  onDownloadProgress?: (progress: AssetDownloadProgress) => void;
+  onReady?: () => void;
+  onError?: (message: string) => void;
+}
+
+export interface V86StartParams {
+  runtimeConfig: VMRuntimeConfig;
+  media: VMBootMedia;
+  credentials: UserCredentials;
+  geometry: TerminalGeometry;
+  relayUrl?: string;
+  relayType?: NetworkRelayType;
+}
+
+type ProvisionPhase =
+  | "idle"
+  | "waiting-login-or-shell"
+  | "waiting-root-password"
+  | "running-provision-script"
+  | "switching-to-user"
+  | "revealed";
+
+const MAX_BOOT_LOG_CHARS = 32_000;
+const SERIAL_FLUSH_INTERVAL_MS = 16;
+
+export class V86DebianController {
+  private emulator: V86Instance | null = null;
+  private callbacks: V86ControllerCallbacks;
+  private status: VMLifecycleStatus = "idle";
+  private phase: ProvisionPhase = "idle";
+
+  private credentials: UserCredentials | null = null;
+  private geometry: TerminalGeometry = { cols: 100, rows: 30 };
+  private hasNetworkRelay = false;
+  private destroyed = false;
+
+  // Flux UTF-8 port série 0 (terminal principal)
+  private serial0Decoder = new TextDecoder("utf-8", { fatal: false });
+  private serial0ByteQueue: number[] = [];
+  private serial0FlushTimer: ReturnType<typeof setTimeout> | null = null;
+  private hiddenStreamBuffer = "";
+
+  // Flux port série 1 (canal de contrôle hors-bande /dev/ttyS1)
+  private serial1Decoder = new TextDecoder("utf-8", { fatal: false });
+  private serial1Buffer = "";
+  private controlPendingResolvers: Array<{
+    resolve: (ok: boolean) => void;
+    timer: ReturnType<typeof setTimeout>;
+  }> = [];
+
+  // Garde-fous de séquence boot
+  private loginSentCount = 0;
+  private probeInterval: ReturnType<typeof setInterval> | null = null;
+  private revealTimeout: ReturnType<typeof setTimeout> | null = null;
+  private provisionTimeout: ReturnType<typeof setTimeout> | null = null;
+
+  constructor(callbacks: V86ControllerCallbacks = {}) {
+    this.callbacks = callbacks;
+  }
+
+  public getStatus(): VMLifecycleStatus {
+    return this.status;
+  }
+
+  public isRevealed(): boolean {
+    return this.phase === "revealed";
+  }
+
+  public async start(params: V86StartParams): Promise<void> {
+    this.destroyed = false;
+    this.credentials = { ...params.credentials };
+    this.geometry = { ...params.geometry };
+    this.loginSentCount = 0;
+    this.hiddenStreamBuffer = "";
+    this.serial1Buffer = "";
+    this.clearTimers();
+
+    const effectiveRelayUrl = normalizeV86RelayUrl(
+      params.relayUrl ?? params.runtimeConfig.networkRelayUrl,
+      params.relayType ?? params.runtimeConfig.networkRelayType
+    );
+    this.hasNetworkRelay = Boolean(effectiveRelayUrl);
+
+    const hasDiskSource = Boolean(params.media.hdaBuffer || params.media.hdaUrl);
+    if (!hasDiskSource) {
+      this.setStatus(
+        "needs-image",
+        "Aucune image disque Debian 12 i386 n'est configurée ou chargée localement."
+      );
+      return;
+    }
+
+    const hasSnapshot = Boolean(
+      params.media.stateBuffer || params.media.stateUrl
+    );
+
+    // Tentative avec snapshot rapide si fourni, sinon boot complet direct.
+    if (hasSnapshot) {
+      try {
+        await this.bootInstance(params, effectiveRelayUrl, true);
+        return;
+      } catch (snapshotErr) {
+        if (this.destroyed) return;
+        const reason =
+          snapshotErr instanceof Error
+            ? snapshotErr.message
+            : "Snapshot mémoire invalide ou incompatible";
+        this.callbacks.onBootLog?.(
+          `\r\n[Mysterious Terminal] Échec du snapshot rapide (${reason}). Bascule propre sur un démarrage complet Debian 12...\r\n`
+        );
+        await this.disposeEmulatorOnly();
+      }
+    }
+
+    // Boot complet Debian 12 (ou fallback propre si snapshot indisponible)
+    await this.bootInstance(params, effectiveRelayUrl, false);
+  }
+
+  private async bootInstance(
+    params: V86StartParams,
+    effectiveRelayUrl: string,
+    useSnapshot: boolean
+  ): Promise<void> {
+    this.setStatus(
+      "booting",
+      useSnapshot
+        ? params.media.isSavedUserSession
+          ? "Restauration de votre session Debian sauvegardée..."
+          : "Chargement du snapshot mémoire rapide Debian 12..."
+        : "Démarrage complet du noyau Linux Debian 12 (i386)..."
+    );
+
+    const V86Ctor = await loadV86Constructor();
+
+    if (this.destroyed) return;
+
+    const options: V86Options = {
+      wasm_path: V86_LOCAL_ASSETS.wasmPath,
+      memory_size: params.runtimeConfig.memoryMb * 1024 * 1024,
+      vga_memory_size: params.runtimeConfig.vgaMemoryMb * 1024 * 1024,
+      bios: params.media.biosBuffer
+        ? { buffer: params.media.biosBuffer }
+        : { url: V86_LOCAL_ASSETS.biosPath },
+      vga_bios: params.media.vgaBiosBuffer
+        ? { buffer: params.media.vgaBiosBuffer }
+        : { url: V86_LOCAL_ASSETS.vgaBiosPath },
+      hda: params.media.hdaBuffer
+        ? { buffer: params.media.hdaBuffer }
+        : params.media.hdaSizeBytes
+          ? {
+              url: params.media.hdaUrl!,
+              async: true,
+              size: params.media.hdaSizeBytes,
+            }
+          : {
+              url: params.media.hdaUrl!,
+            },
+      acpi: true,
+      fastboot: true,
+      uart1: true,
+      disable_keyboard: true,
+      disable_mouse: true,
+      disable_speaker: true,
+      autostart: true,
+    };
+
+    if (useSnapshot) {
+      if (params.media.stateBuffer) {
+        options.initial_state = { buffer: params.media.stateBuffer };
+      } else if (params.media.stateUrl) {
+        options.initial_state = { url: params.media.stateUrl };
+      }
+      options.preserve_mac_from_state_image = true;
+    }
+
+    if (effectiveRelayUrl) {
+      options.net_device = {
+        type: "virtio",
+        relay_url: effectiveRelayUrl,
+        dns_method: effectiveRelayUrl === "fetch" ? "static" : "doh",
+        masquerade: true,
+      };
+    }
+
+    await new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const failOnce = (err: Error) => {
+        if (settled) return;
+        settled = true;
+        reject(err);
+      };
+      const succeedOnce = () => {
+        if (settled) return;
+        settled = true;
+        resolve();
+      };
+
+      try {
+        const emulator = new V86Ctor(options);
+        this.emulator = emulator;
+
+        emulator.add_listener("download-progress", (evt) => {
+          if (this.destroyed) return;
+          const total = evt.lengthComputable && evt.total > 0 ? evt.total : null;
+          const percent =
+            total && total > 0
+              ? Math.min(100, Math.round((evt.loaded / total) * 100))
+              : null;
+          this.callbacks.onDownloadProgress?.({
+            assetName: evt.file_name || "Debian 12",
+            loadedBytes: evt.loaded,
+            totalBytes: total,
+            percent,
+            fromCache: false,
+          });
+        });
+
+        emulator.add_listener("download-error", (evt) => {
+          if (this.destroyed) return;
+          const fileName = evt.file_name || "fichier VM";
+          const isSnapshotError =
+            useSnapshot &&
+            params.media.stateUrl &&
+            fileName.includes(params.media.stateUrl);
+
+          if (isSnapshotError) {
+            failOnce(
+              new Error(`Téléchargement du snapshot impossible (${fileName})`)
+            );
+            return;
+          }
+
+          const errMsg = `Échec du téléchargement de ${fileName}. Vérifiez l'URL CDN et les en-têtes CORS/CORP.`;
+          this.setStatus("error", errMsg);
+          this.callbacks.onError?.(errMsg);
+          failOnce(new Error(errMsg));
+        });
+
+        emulator.add_listener("serial0-output-byte", (byte) => {
+          if (this.destroyed) return;
+          this.enqueueSerial0Byte(byte);
+        });
+
+        emulator.add_listener("serial1-output-byte", (byte) => {
+          if (this.destroyed) return;
+          this.handleSerial1Byte(byte);
+        });
+
+        emulator.add_listener("emulator-ready", () => {
+          if (this.destroyed) return;
+          succeedOnce();
+
+          if (useSnapshot && params.media.isSavedUserSession) {
+            // Reprise directe d'une session utilisateur déjà provisionnée dans OPFS
+            this.phase = "revealed";
+            this.setStatus("ready", "Session Debian restaurée.");
+            this.callbacks.onReady?.();
+            // Redessine proprement le prompt utilisateur sans polluer l'historique
+            setTimeout(() => {
+              if (!this.destroyed && this.emulator) {
+                this.syncTerminalSize(this.geometry);
+                this.emulator.serial0_send("\x0c");
+              }
+            }, 350);
+            return;
+          }
+
+          // Démarre la machine à états d'injection automatique user/hostname/passwords
+          this.beginProvisioningStateMachine(useSnapshot);
+        });
+      } catch (err) {
+        failOnce(
+          err instanceof Error
+            ? err
+            : new Error("Erreur lors de l'initialisation de v86.")
+        );
+      }
+    });
+  }
+
+  private beginProvisioningStateMachine(fromInitialSnapshot: boolean): void {
+    this.phase = "waiting-login-or-shell";
+    this.setStatus(
+      "booting",
+      fromInitialSnapshot
+        ? "Réveil de la console série Debian 12..."
+        : "Démarrage du noyau Linux Debian 12 (ttyS0)..."
+    );
+
+    // Si on part d'un snapshot déjà sur un shell root, un retour chariot + sonde déclenche
+    // immédiatement la détection sans attendre un long timeout.
+    if (fromInitialSnapshot) {
+      setTimeout(() => {
+        if (!this.destroyed && this.phase === "waiting-login-or-shell") {
+          this.emulator?.serial0_send(`\necho ${PROBE_READY_MARKER}\n`);
+        }
+      }, 600);
+    }
+
+    // Sonde douce périodique si la console reste silencieuse après le boot
+    let ticks = 0;
+    this.probeInterval = setInterval(() => {
+      if (this.destroyed || this.phase !== "waiting-login-or-shell") {
+        if (this.probeInterval) {
+          clearInterval(this.probeInterval);
+          this.probeInterval = null;
+        }
+        return;
+      }
+      ticks += 1;
+      // Toutes les 4 secondes après 4s d'attente, réveille getty / shell
+      if (ticks >= 2) {
+        this.emulator?.serial0_send("\n");
+      }
+    }, 2500);
+  }
+
+  private enqueueSerial0Byte(byte: number): void {
+    this.serial0ByteQueue.push(byte & 0xff);
+    if (this.serial0FlushTimer === null) {
+      this.serial0FlushTimer = setTimeout(() => {
+        this.serial0FlushTimer = null;
+        this.flushSerial0Queue();
+      }, SERIAL_FLUSH_INTERVAL_MS);
+    }
+  }
+
+  private flushSerial0Queue(): void {
+    if (this.serial0ByteQueue.length === 0 || this.destroyed) return;
+    const chunk = new Uint8Array(this.serial0ByteQueue);
+    this.serial0ByteQueue.length = 0;
+
+    const text = this.serial0Decoder.decode(chunk, { stream: true });
+    if (!text) return;
+
+    if (this.phase === "revealed") {
+      this.callbacks.onSerialOutput?.(text);
+      return;
+    }
+
+    // Avant la révélation : la sortie boot/provisioning est masquée derrière le loader
+    // mais enregistrée dans le journal optionnel et analysée par la machine à états.
+    this.callbacks.onBootLog?.(text);
+    this.hiddenStreamBuffer += text;
+    if (this.hiddenStreamBuffer.length > MAX_BOOT_LOG_CHARS) {
+      this.hiddenStreamBuffer = this.hiddenStreamBuffer.slice(
+        -MAX_BOOT_LOG_CHARS
+      );
+    }
+
+    this.processHiddenSerialOutput();
+  }
+
+  private processHiddenSerialOutput(): void {
+    if (!this.emulator || !this.credentials) return;
+
+    const tail = this.hiddenStreamBuffer.slice(-600);
+    // Supprime les séquences ANSI pour des détections de prompt fiables
+    const cleanTail = tail.replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, "");
+
+    if (this.phase === "waiting-login-or-shell") {
+      // Cas 1 : Shell root déjà prêt (autologin ttyS0 ou snapshot root)
+      const rootShellDetected =
+        cleanTail.includes(PROBE_READY_MARKER) ||
+        /(?:^|\n)root@[^\n#]+#\s*$/.test(cleanTail) ||
+        /(?:^|\n)(?:~|\/root|\/)\s*#\s*$/.test(cleanTail);
+
+      if (rootShellDetected) {
+        this.launchProvisionScript();
+        return;
+      }
+
+      // Cas 2 : Prompt login classique Debian
+      if (/(?:^|\n)[^\n]*login:\s*$/i.test(cleanTail) && this.loginSentCount < 3) {
+        this.loginSentCount += 1;
+        this.phase = "waiting-root-password";
+        this.setStatus("booting", "Authentification console système (ttyS0)...");
+        this.emulator.serial0_send("root\n");
+        return;
+      }
+    }
+
+    if (this.phase === "waiting-root-password") {
+      // Autologin sans mot de passe ou connexion réussie directement au shell root
+      if (
+        /(?:^|\n)root@[^\n#]+#\s*$/.test(cleanTail) ||
+        /(?:^|\n)(?:~|\/root|\/)\s*#\s*$/.test(cleanTail)
+      ) {
+        this.launchProvisionScript();
+        return;
+      }
+
+      // Si Debian demande un mot de passe par défaut lors du premier boot
+      if (/Password:\s*$/i.test(cleanTail)) {
+        this.emulator.serial0_send("debian\n");
+        this.phase = "waiting-login-or-shell";
+        return;
+      }
+    }
+
+    if (this.phase === "running-provision-script") {
+      if (this.hiddenStreamBuffer.includes(PROVISION_OK_MARKER)) {
+        this.transitionToUserShell();
+      }
+      return;
+    }
+
+    if (this.phase === "switching-to-user") {
+      const escapedUser = this.credentials.username.replace(
+        /[.*+?^${}()|[\]\\]/g,
+        "\\$&"
+      );
+      const escapedHost = this.credentials.hostname.replace(
+        /[.*+?^${}()|[\]\\]/g,
+        "\\$&"
+      );
+      const userPromptRegex = new RegExp(
+        `${escapedUser}@${escapedHost}[^\\n]*\\$\\s*$`
+      );
+
+      if (
+        userPromptRegex.test(cleanTail) ||
+        /(?:^|\n)[^\n]+\$\s*$/.test(cleanTail)
+      ) {
+        this.revealTerminal();
+      }
+    }
+  }
+
+  private launchProvisionScript(): void {
+    if (!this.emulator || !this.credentials) return;
+    if (this.probeInterval) {
+      clearInterval(this.probeInterval);
+      this.probeInterval = null;
+    }
+
+    this.phase = "running-provision-script";
+    this.hiddenStreamBuffer = "";
+    this.setStatus(
+      "provisioning",
+      `Configuration de ${this.credentials.username}@${this.credentials.hostname} et des mots de passe...`
+    );
+
+    const cmd = buildInitialProvisioningCommand(
+      this.credentials,
+      this.geometry,
+      this.hasNetworkRelay
+    );
+    this.emulator.serial0_send(cmd);
+
+    // Garde-fou au cas où le script mettrait plus de temps sur un CPU lent
+    this.provisionTimeout = setTimeout(() => {
+      if (!this.destroyed && this.phase === "running-provision-script") {
+        this.transitionToUserShell();
+      }
+    }, 25_000);
+  }
+
+  private transitionToUserShell(): void {
+    if (!this.emulator || !this.credentials) return;
+    if (this.provisionTimeout) {
+      clearTimeout(this.provisionTimeout);
+      this.provisionTimeout = null;
+    }
+
+    this.phase = "switching-to-user";
+    this.hiddenStreamBuffer = "";
+    this.setStatus(
+      "provisioning",
+      `Ouverture de la session ${this.credentials.username}@${this.credentials.hostname}...`
+    );
+
+    const switchCmd = buildSwitchToUserCommand(
+      this.credentials.username,
+      this.geometry
+    );
+    this.emulator.serial0_send(switchCmd);
+
+    // Fallback propre si le prompt personnalisé a un format différent
+    this.revealTimeout = setTimeout(() => {
+      if (!this.destroyed && this.phase === "switching-to-user") {
+        this.revealTerminal();
+      }
+    }, 6_000);
+  }
+
+  private revealTerminal(): void {
+    if (this.destroyed || this.phase === "revealed") return;
+    this.clearTimers();
+    this.phase = "revealed";
+    this.hiddenStreamBuffer = "";
+
+    this.setStatus("ready", "Machine Debian 12 prête.");
+    this.callbacks.onReady?.();
+
+    // Ctrl+L redessine proprement le prompt `utilisateur@machine:~$ ` en haut d'écran
+    // sans afficher de commande `clear` ni polluer l'historique bash.
+    setTimeout(() => {
+      if (!this.destroyed && this.emulator) {
+        this.emulator.serial0_send("\x0c");
+      }
+    }, 120);
+  }
+
+  private handleSerial1Byte(byte: number): void {
+    const text = this.serial1Decoder.decode(new Uint8Array([byte & 0xff]), {
+      stream: true,
+    });
+    if (!text) return;
+    this.serial1Buffer += text;
+    if (this.serial1Buffer.length > 4096) {
+      this.serial1Buffer = this.serial1Buffer.slice(-2048);
+    }
+
+    const okIdx = this.serial1Buffer.indexOf(CONTROL_OK_MARKER);
+    const errIdx = this.serial1Buffer.indexOf(CONTROL_ERR_MARKER);
+    if (okIdx === -1 && errIdx === -1) return;
+
+    const succeeded =
+      okIdx !== -1 && (errIdx === -1 || okIdx < errIdx);
+    const cutAt = succeeded
+      ? okIdx + CONTROL_OK_MARKER.length
+      : errIdx + CONTROL_ERR_MARKER.length;
+    this.serial1Buffer = this.serial1Buffer.slice(cutAt);
+
+    const pending = this.controlPendingResolvers.shift();
+    if (pending) {
+      clearTimeout(pending.timer);
+      pending.resolve(succeeded);
+    }
+  }
+
+  /**
+   * Envoie des données brutes saisies ou collées dans xterm.js vers /dev/ttyS0.
+   */
+  public sendInput(data: string): void {
+    if (!this.emulator || this.destroyed || this.phase !== "revealed") return;
+    this.emulator.serial0_send(data);
+  }
+
+  /**
+   * Envoie une commande root silencieuse via le canal hors-bande /dev/ttyS1.
+   */
+  private sendControlScript(
+    shellScript: string,
+    timeoutMs = 8000
+  ): Promise<boolean> {
+    if (!this.emulator || this.destroyed) {
+      return Promise.resolve(false);
+    }
+    const packet = buildControlChannelPacket(shellScript);
+    const bytes = new TextEncoder().encode(packet);
+
+    return new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => {
+        const idx = this.controlPendingResolvers.findIndex(
+          (entry) => entry.resolve === resolve
+        );
+        if (idx !== -1) this.controlPendingResolvers.splice(idx, 1);
+        resolve(false);
+      }, timeoutMs);
+
+      this.controlPendingResolvers.push({ resolve, timer });
+      try {
+        this.emulator?.serial_send_bytes(1, bytes);
+      } catch {
+        clearTimeout(timer);
+        const idx = this.controlPendingResolvers.findIndex(
+          (entry) => entry.resolve === resolve
+        );
+        if (idx !== -1) this.controlPendingResolvers.splice(idx, 1);
+        resolve(false);
+      }
+    });
+  }
+
+  public syncTerminalSize(geometry: TerminalGeometry): void {
+    this.geometry = { ...geometry };
+    if (!this.emulator || this.destroyed || this.phase !== "revealed") return;
+    void this.sendControlScript(buildHotResizeScript(geometry), 2500);
+  }
+
+  /**
+   * Met à jour le hostname à chaud dans Debian (sans fermer le terminal).
+   */
+  public async updateHostnameHot(newHostname: string): Promise<HotUpdateResult> {
+    const ok = await this.sendControlScript(buildHotHostnameScript(newHostname));
+    if (ok) {
+      if (this.credentials) {
+        this.credentials.hostname = newHostname.trim();
+      }
+      // Rafraîchit le prompt bash interactif pour afficher le nouveau hostname immédiatement
+      this.emulator?.serial0_send("\x0c");
+      return {
+        ok: true,
+        channel: "ttyS1",
+        message: `Hostname mis à jour à chaud vers "${newHostname.trim()}".`,
+      };
+    }
+    return {
+      ok: false,
+      channel: "ttyS1",
+      message:
+        "Le canal de contrôle /dev/ttyS1 n'a pas répondu. Vérifiez que la VM Debian est prête.",
+    };
+  }
+
+  /**
+   * Met à jour le mot de passe utilisateur et/ou root à chaud via `chpasswd`.
+   */
+  public async updatePasswordsHot(params: {
+    username?: string;
+    userPassword?: string;
+    rootPassword?: string;
+  }): Promise<HotUpdateResult> {
+    const ok = await this.sendControlScript(buildHotPasswordScript(params));
+    if (ok) {
+      if (this.credentials) {
+        if (params.userPassword) {
+          this.credentials.userPassword = params.userPassword;
+        }
+        if (params.rootPassword) {
+          this.credentials.rootPassword = params.rootPassword;
+        }
+      }
+      return {
+        ok: true,
+        channel: "ttyS1",
+        message: "Mots de passe mis à jour dans /etc/shadow via chpasswd.",
+      };
+    }
+    return {
+      ok: false,
+      channel: "ttyS1",
+      message: "Impossible de mettre à jour les mots de passe à chaud.",
+    };
+  }
+
+  /**
+   * Renomme l'utilisateur à chaud (création du nouveau compte, copie de /home,
+   * préservation du hash /etc/shadow, bascule propre de la session puis nettoyage).
+   */
+  public async updateUsernameHot(
+    oldUsername: string,
+    newUsername: string
+  ): Promise<HotUpdateResult> {
+    const cleanOld = oldUsername.trim();
+    const cleanNew = newUsername.trim();
+    if (cleanOld === cleanNew) {
+      return {
+        ok: true,
+        channel: "ttyS1",
+        message: "Le nom d'utilisateur est inchangé.",
+      };
+    }
+
+    const ok = await this.sendControlScript(
+      buildHotUsernamePrepareScript(cleanOld, cleanNew),
+      12_000
+    );
+    if (ok) {
+      if (this.credentials) {
+        this.credentials.username = cleanNew;
+      }
+      // Bascule immédiate et propre de la session active vers le nouvel utilisateur
+      this.emulator?.serial0_send(
+        ` exec sudo "$(command -v su || echo /bin/su)" - ${posixSingleQuote(cleanNew)}\n`
+      );
+      setTimeout(() => {
+        if (!this.destroyed) {
+          void this.sendControlScript(
+            buildHotUsernameCleanupScript(cleanOld),
+            8_000
+          );
+          this.emulator?.serial0_send("\x0c");
+        }
+      }, 1800);
+      return {
+        ok: true,
+        channel: "ttyS1",
+        message: `Utilisateur migré à chaud de "${cleanOld}" vers "${cleanNew}".`,
+      };
+    }
+    return {
+      ok: false,
+      channel: "ttyS1",
+      message:
+        "Le renommage à chaud a échoué (l'utilisateur cible existe déjà ou la VM Debian n'est pas encore prête).",
+    };
+  }
+
+  public async saveState(): Promise<ArrayBuffer> {
+    if (!this.emulator) {
+      throw new Error("Aucune instance Debian active à sauvegarder.");
+    }
+    return this.emulator.save_state();
+  }
+
+  public async restoreState(stateBuffer: ArrayBuffer): Promise<void> {
+    if (!this.emulator) {
+      throw new Error("Aucune instance Debian active pour restaurer l'état.");
+    }
+    await this.emulator.restore_state(stateBuffer);
+    this.phase = "revealed";
+    this.setStatus("ready", "État mémoire Debian restauré.");
+    this.callbacks.onReady?.();
+    setTimeout(() => {
+      this.emulator?.serial0_send("\x0c");
+    }, 200);
+  }
+
+  public restart(): void {
+    if (!this.emulator) return;
+    this.hiddenStreamBuffer = "";
+    this.loginSentCount = 0;
+    this.beginProvisioningStateMachine(false);
+    this.emulator.restart();
+  }
+
+  private clearTimers(): void {
+    if (this.serial0FlushTimer) {
+      clearTimeout(this.serial0FlushTimer);
+      this.serial0FlushTimer = null;
+    }
+    if (this.probeInterval) {
+      clearInterval(this.probeInterval);
+      this.probeInterval = null;
+    }
+    if (this.revealTimeout) {
+      clearTimeout(this.revealTimeout);
+      this.revealTimeout = null;
+    }
+    if (this.provisionTimeout) {
+      clearTimeout(this.provisionTimeout);
+      this.provisionTimeout = null;
+    }
+    while (this.controlPendingResolvers.length > 0) {
+      const pending = this.controlPendingResolvers.shift();
+      if (pending) {
+        clearTimeout(pending.timer);
+        pending.resolve(false);
+      }
+    }
+  }
+
+  private async disposeEmulatorOnly(): Promise<void> {
+    this.clearTimers();
+    if (this.emulator) {
+      const instance = this.emulator;
+      this.emulator = null;
+      try {
+        await instance.destroy();
+      } catch {
+        // Ignore cleanup errors during fallback
+      }
+    }
+  }
+
+  public async destroy(): Promise<void> {
+    this.destroyed = true;
+    await this.disposeEmulatorOnly();
+  }
+
+  private setStatus(status: VMLifecycleStatus, detail: string): void {
+    this.status = status;
+    this.callbacks.onStatusChange?.(status, detail);
+  }
+}

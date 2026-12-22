@@ -1,0 +1,48 @@
+{
+  "name": "Mysterious Terminal — Debian 12 Linux",
+  "short_name": "Mysterious Term",
+  "description": "Véritable système d'exploitation Debian 12 (Bookworm) i386 dans votre navigateur via v86 WebAssembly. 100% hors-ligne (OPFS/PWA) et open source.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#070709",
+  "theme_color": "#0d2b6b",
+  "lang": "fr",
+  "categories": ["developer", "education", "utilities"],
+  "icons": [
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icons/icon-maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "shortcuts": [
+    {
+      "name": "Lancer le Terminal Debian",
+      "short_name": "Terminal",
+      "description": "Ouvrir directement la console Linux Debian 12",
+      "url": "/terminal",
+      "icons": [
+        {
+          "src": "/icons/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    }
+  ]
+}

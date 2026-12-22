@@ -1,0 +1,492 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
+import {
+  ArrowRight,
+  Cpu,
+  Download,
+  Eye,
+  EyeOff,
+  HardDrive,
+  History,
+  KeyRound,
+  Lock,
+  Server,
+  ShieldCheck,
+  Terminal,
+  Trash2,
+  User,
+  Wifi,
+  WifiOff,
+} from "lucide-react";
+import { DEFAULT_CREDENTIALS } from "@/lib/config";
+import { opfsStorage } from "@/lib/storage/opfs-storage";
+import {
+  loadUserPreferences,
+  saveLaunchIntent,
+  validateLinuxHostname,
+  validateLinuxUsername,
+  validatePassword,
+} from "@/lib/vm/session-intent";
+import { usePwa } from "@/components/pwa/PwaContext";
+import { ThemeToggleButton } from "@/components/theme/ThemeToggleButton";
+import type { SavedSessionMetadata } from "@/types/vm";
+
+function formatBytesMB(bytes: number): string {
+  return `${(bytes / (1024 * 1024)).toFixed(1)} Mo`;
+}
+
+function formatDateFR(iso: string): string {
+  try {
+    return new Date(iso).toLocaleString("fr-FR", {
+      day: "2-digit",
+      month: "short",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  } catch {
+    return iso;
+  }
+}
+
+export function LandingPageClient() {
+  const router = useRouter();
+  const {
+    isOnline,
+    isOfflineReady,
+    canInstallPwa,
+    promptInstallPwa,
+  } = usePwa();
+
+  const [username, setUsername] = useState<string>(DEFAULT_CREDENTIALS.username);
+  const [hostname, setHostname] = useState<string>(DEFAULT_CREDENTIALS.hostname);
+  const [userPassword, setUserPassword] = useState("debian");
+  const [rootPassword, setRootPassword] = useState("root");
+  const [showUserPwd, setShowUserPwd] = useState(false);
+  const [showRootPwd, setShowRootPwd] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
+
+  const [savedSession, setSavedSession] = useState<SavedSessionMetadata | null>(
+    null
+  );
+  const [checkingSession, setCheckingSession] = useState(true);
+
+  useEffect(() => {
+    const prefs = loadUserPreferences();
+    if (prefs.username) setUsername(prefs.username);
+    if (prefs.hostname) setHostname(prefs.hostname);
+
+    let active = true;
+    void opfsStorage
+      .getSavedSessionMetadata()
+      .then((meta) => {
+        if (active) setSavedSession(meta);
+      })
+      .finally(() => {
+        if (active) setCheckingSession(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const handleLaunchFresh = (event: React.FormEvent) => {
+    event.preventDefault();
+    setFormError(null);
+
+    const userErr = validateLinuxUsername(username);
+    if (userErr) {
+      setFormError(userErr);
+      return;
+    }
+    const hostErr = validateLinuxHostname(hostname);
+    if (hostErr) {
+      setFormError(hostErr);
+      return;
+    }
+    const userPwdErr = validatePassword(userPassword, "mot de passe utilisateur");
+    if (userPwdErr) {
+      setFormError(userPwdErr);
+      return;
+    }
+    const rootPwdErr = validatePassword(rootPassword, "mot de passe root");
+    if (rootPwdErr) {
+      setFormError(rootPwdErr);
+      return;
+    }
+
+    saveLaunchIntent({
+      credentials: {
+        username: username.trim(),
+        hostname: hostname.trim(),
+        userPassword,
+        rootPassword,
+      },
+      resumeSavedSession: false,
+    });
+    router.push("/terminal");
+  };
+
+  const handleResumeSession = () => {
+    if (!savedSession) return;
+    saveLaunchIntent({
+      credentials: {
+        username: savedSession.username,
+        hostname: savedSession.hostname,
+        userPassword,
+        rootPassword,
+      },
+      resumeSavedSession: true,
+    });
+    router.push("/terminal");
+  };
+
+  const handleDiscardSavedSession = async () => {
+    await opfsStorage.clearSavedSession();
+    setSavedSession(null);
+  };
+
+  return (
+    <div className="min-h-screen flex flex-col bg-[var(--bg-primary)] text-[var(--text-primary)]">
+      {/* Navigation principale */}
+      <header className="sticky top-0 z-30 border-b border-[var(--border-subtle)] bg-[var(--bg-primary)]/90 backdrop-blur-md">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-[var(--accent-primary)] text-[var(--accent-contrast)] flex items-center justify-center shadow-sm">
+              <Terminal className="w-5 h-5" />
+            </div>
+            <div>
+              <span className="block text-base font-extrabold tracking-tight leading-tight">
+                Mysterious Terminal
+              </span>
+              <span className="block text-[11px] text-[var(--text-muted)] font-terminal">
+                Debian 12 (Bookworm) i386 · v86 WASM
+              </span>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            {/* Statut Offline / Online */}
+            <span className="hidden md:inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-full bg-[var(--badge-bg)] text-[var(--badge-text)] border border-[var(--border-subtle)]">
+              {isOfflineReady ? (
+                <>
+                  <HardDrive className="w-3.5 h-3.5 text-emerald-500" />
+                  Prêt hors-ligne
+                </>
+              ) : isOnline ? (
+                <>
+                  <Wifi className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
+                  En ligne
+                </>
+              ) : (
+                <>
+                  <WifiOff className="w-3.5 h-3.5 text-amber-500" />
+                  Hors-ligne
+                </>
+              )}
+            </span>
+
+            {canInstallPwa && (
+              <button
+                type="button"
+                onClick={() => void promptInstallPwa()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-[var(--accent-contrast)] px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Installer PWA</span>
+              </button>
+            )}
+
+            <ThemeToggleButton />
+          </div>
+        </div>
+      </header>
+
+      {/* Hero + Formulaire direct côte à côte */}
+      <main className="flex-1">
+        <section className="max-w-6xl mx-auto px-4 sm:px-6 py-10 lg:py-16 grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-start">
+          {/* Colonne gauche : Présentation claire & fidélité Debian */}
+          <div className="lg:col-span-6 space-y-6">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-semibold px-3 py-1 rounded-full bg-[var(--badge-bg)] text-[var(--badge-text)] border border-[var(--border-subtle)]">
+                Open Source
+              </span>
+              <span className="text-xs font-semibold px-3 py-1 rounded-full bg-[var(--badge-bg)] text-[var(--badge-text)] border border-[var(--border-subtle)]">
+                100% Navigateur
+              </span>
+              <span className="text-xs font-semibold px-3 py-1 rounded-full bg-[var(--badge-bg)] text-[var(--badge-text)] border border-[var(--border-subtle)]">
+                Mode Avion (OPFS/PWA)
+              </span>
+              <span className="text-xs font-semibold px-3 py-1 rounded-full bg-[var(--badge-bg)] text-[var(--badge-text)] border border-[var(--border-subtle)]">
+                Idéal TP Linux
+              </span>
+            </div>
+
+            <h1 className="text-3xl sm:text-5xl font-extrabold tracking-tight leading-[1.1]">
+              Un <span className="text-[var(--accent-primary)]">vrai</span>{" "}
+              système Debian 12, instantanément dans votre navigateur.
+            </h1>
+
+            <p className="text-base sm:text-lg text-[var(--text-secondary)] leading-relaxed">
+              Zéro simulation JavaScript, zéro serveur backend : un authentique
+              noyau Linux <strong>Debian 12 (Bookworm) i386</strong> exécuté
+              localement en WebAssembly via <code>v86</code>. Installez vos
+              paquets avec <code>sudo apt install</code>, compilez en C, testez
+              vos permissions et sauvegardez votre machine hors-ligne dans OPFS.
+            </p>
+
+            {/* Aperçu visuel réaliste du prompt Debian */}
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-[#0c0c0c] text-[#e5e5e5] p-4 font-terminal text-xs sm:text-sm shadow-lg space-y-1.5">
+              <div className="flex items-center justify-between pb-2 mb-2 border-b border-neutral-800 text-[11px] text-neutral-400">
+                <span>
+                  {username || "etudiant"}@{hostname || "debian-lab"}: ~
+                </span>
+                <span>ttyS0 · xterm-256color</span>
+              </div>
+              <p>
+                <span className="text-[#8ae234] font-bold">
+                  {username || "etudiant"}@{hostname || "debian-lab"}
+                </span>
+                :<span className="text-[#729fcf] font-bold">~</span>$ uname -srm
+              </p>
+              <p className="text-neutral-300">Linux 6.1.0-debian12 i686</p>
+              <p>
+                <span className="text-[#8ae234] font-bold">
+                  {username || "etudiant"}@{hostname || "debian-lab"}
+                </span>
+                :<span className="text-[#729fcf] font-bold">~</span>$ sudo apt
+                update &amp;&amp; sudo apt install -y gcc python3 git
+              </p>
+              <p className="text-neutral-400">
+                [sudo] password for {username || "etudiant"}:{" "}
+                <span className="inline-block w-2 h-3.5 bg-neutral-200 align-middle animate-pulse" />
+              </p>
+            </div>
+
+            {/* 3 points forts clés */}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
+              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-secondary)] p-4">
+                <Cpu className="w-5 h-5 text-[var(--accent-primary)] mb-2" />
+                <h2 className="text-sm font-bold">Vrai noyau x86</h2>
+                <p className="text-xs text-[var(--text-muted)] mt-1">
+                  <code>chmod</code>, <code>sudo</code>, <code>nano</code>,{" "}
+                  <code>/etc/passwd</code> : comportement 100% Debian.
+                </p>
+              </div>
+              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-secondary)] p-4">
+                <HardDrive className="w-5 h-5 text-[var(--accent-primary)] mb-2" />
+                <h2 className="text-sm font-bold">100% Hors-ligne</h2>
+                <p className="text-xs text-[var(--text-muted)] mt-1">
+                  Cache OPFS persistant + PWA installable utilisable en mode
+                  avion.
+                </p>
+              </div>
+              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-secondary)] p-4">
+                <Wifi className="w-5 h-5 text-[var(--accent-primary)] mb-2" />
+                <h2 className="text-sm font-bold">Relais Réseau</h2>
+                <p className="text-xs text-[var(--text-muted)] mt-1">
+                  Accès Internet natif (<code>apt</code>, <code>curl</code>,{" "}
+                  <code>git</code>) via WebSocket stateless.
+                </p>
+              </div>
+            </div>
+          </div>
+
+          {/* Colonne droite : Reprise OPFS + Formulaire direct de lancement */}
+          <div className="lg:col-span-6 space-y-5">
+            {/* Carte de reprise en un clic si une session existe dans OPFS */}
+            {!checkingSession && savedSession && (
+              <div className="rounded-2xl border-2 border-[var(--accent-primary)] bg-[var(--bg-secondary)] p-5 shadow-md space-y-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-start gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-[var(--accent-primary)]/15 text-[var(--accent-primary)] flex items-center justify-center shrink-0">
+                      <History className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--accent-primary)]">
+                        Session sauvegardée dans OPFS
+                      </span>
+                      <h2 className="text-base font-bold font-terminal mt-0.5">
+                        {savedSession.username}@{savedSession.hostname}
+                      </h2>
+                      <p className="text-xs text-[var(--text-muted)] mt-0.5">
+                        Enregistrée le {formatDateFR(savedSession.updatedAt)} ·{" "}
+                        {formatBytesMB(savedSession.stateSizeBytes)}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleDiscardSavedSession()}
+                    className="p-2 rounded-lg text-[var(--text-muted)] hover:text-[var(--accent-primary)] hover:bg-[var(--bg-elevated)] transition-colors cursor-pointer"
+                    title="Supprimer cette session sauvegardée"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleResumeSession}
+                  className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-[var(--accent-contrast)] px-4 py-3 text-sm font-bold shadow-sm transition-colors cursor-pointer"
+                >
+                  <Terminal className="w-4 h-4" />
+                  Reprendre ma session en un clic
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+              </div>
+            )}
+
+            {/* Formulaire direct : Créer / Lancer une machine Debian */}
+            <form
+              onSubmit={handleLaunchFresh}
+              className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-6 sm:p-7 shadow-xl space-y-5"
+            >
+              <div className="space-y-1">
+                <h2 className="text-xl font-extrabold tracking-tight">
+                  {savedSession
+                    ? "Ou démarrer une nouvelle machine"
+                    : "Configurer votre machine Debian 12"}
+                </h2>
+                <p className="text-xs sm:text-sm text-[var(--text-muted)]">
+                  Ces identifiants sont injectés localement dans{" "}
+                  <code>/etc/passwd</code>, <code>/etc/shadow</code> et{" "}
+                  <code>/etc/hostname</code> au démarrage — rien ne quitte votre
+                  navigateur.
+                </p>
+              </div>
+
+              {formError && (
+                <div className="rounded-lg border border-red-500/50 bg-red-500/10 px-3.5 py-2.5 text-xs font-medium text-red-500">
+                  {formError}
+                </div>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <label className="block space-y-1.5">
+                  <span className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-secondary)]">
+                    <User className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
+                    Nom d&apos;utilisateur
+                  </span>
+                  <input
+                    type="text"
+                    required
+                    autoComplete="username"
+                    value={username}
+                    onChange={(e) => setUsername(e.target.value)}
+                    placeholder="etudiant"
+                    className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-primary)] px-3.5 py-2.5 text-sm font-terminal focus:outline-none focus:border-[var(--border-strong)] transition-colors"
+                  />
+                </label>
+
+                <label className="block space-y-1.5">
+                  <span className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-secondary)]">
+                    <Server className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
+                    Nom de la machine (hostname)
+                  </span>
+                  <input
+                    type="text"
+                    required
+                    value={hostname}
+                    onChange={(e) => setHostname(e.target.value)}
+                    placeholder="debian-lab"
+                    className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-primary)] px-3.5 py-2.5 text-sm font-terminal focus:outline-none focus:border-[var(--border-strong)] transition-colors"
+                  />
+                </label>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <label className="block space-y-1.5">
+                  <span className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-secondary)]">
+                    <KeyRound className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
+                    Mot de passe utilisateur
+                  </span>
+                  <div className="relative">
+                    <input
+                      type={showUserPwd ? "text" : "password"}
+                      required
+                      autoComplete="new-password"
+                      value={userPassword}
+                      onChange={(e) => setUserPassword(e.target.value)}
+                      placeholder="••••••••"
+                      className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-primary)] pl-3.5 pr-10 py-2.5 text-sm font-terminal focus:outline-none focus:border-[var(--border-strong)] transition-colors"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowUserPwd((v) => !v)}
+                      className="absolute inset-y-0 right-2.5 flex items-center text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                      aria-label="Afficher ou masquer le mot de passe utilisateur"
+                    >
+                      {showUserPwd ? (
+                        <EyeOff className="w-4 h-4" />
+                      ) : (
+                        <Eye className="w-4 h-4" />
+                      )}
+                    </button>
+                  </div>
+                </label>
+
+                <label className="block space-y-1.5">
+                  <span className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-secondary)]">
+                    <Lock className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
+                    Mot de passe <code className="font-bold">root</code>
+                  </span>
+                  <div className="relative">
+                    <input
+                      type={showRootPwd ? "text" : "password"}
+                      required
+                      autoComplete="new-password"
+                      value={rootPassword}
+                      onChange={(e) => setRootPassword(e.target.value)}
+                      placeholder="••••••••"
+                      className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-primary)] pl-3.5 pr-10 py-2.5 text-sm font-terminal focus:outline-none focus:border-[var(--border-strong)] transition-colors"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowRootPwd((v) => !v)}
+                      className="absolute inset-y-0 right-2.5 flex items-center text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                      aria-label="Afficher ou masquer le mot de passe root"
+                    >
+                      {showRootPwd ? (
+                        <EyeOff className="w-4 h-4" />
+                      ) : (
+                        <Eye className="w-4 h-4" />
+                      )}
+                    </button>
+                  </div>
+                </label>
+              </div>
+
+              <button
+                type="submit"
+                className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-[var(--accent-contrast)] px-5 py-3.5 text-sm font-bold shadow-md transition-colors cursor-pointer"
+              >
+                <Terminal className="w-4 h-4" />
+                Lancer le Terminal
+                <ArrowRight className="w-4 h-4" />
+              </button>
+
+              <p className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
+                <ShieldCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                Calcul 100% client (zéro compte, zéro base de données, zéro
+                télémétrie).
+              </p>
+            </form>
+          </div>
+        </section>
+      </main>
+
+      <footer className="border-t border-[var(--border-subtle)] bg-[var(--bg-secondary)]">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-5 text-xs text-[var(--text-muted)] flex flex-col sm:flex-row items-center justify-between gap-2">
+          <span>
+            Mysterious Terminal · Open Source · Propulsé par v86 WebAssembly &amp;
+            Debian 12
+          </span>
+          <span className="font-terminal">mysterious-terminal.vercel.app</span>
+        </div>
+      </footer>
+    </div>
+  );
+}

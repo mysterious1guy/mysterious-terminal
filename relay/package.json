@@ -1,0 +1,16 @@
+{
+  "name": "mysterious-terminal-relay",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Stateless Wisp (WebSocket -> TCP/UDP) micro-relay for Mysterious Terminal v86 Debian VM.",
+  "scripts": {
+    "start": "node server.mjs"
+  },
+  "dependencies": {
+    "@mercuryworkshop/wisp-js": "^0.5.4"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
