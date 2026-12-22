@@ -6,7 +6,7 @@ export const size = {
 };
 export const contentType = "image/png";
 export const alt =
-  "Mysterious Terminal — True Debian 12 (Bookworm) Linux in your browser via v86 WebAssembly";
+  "SIMPLE VM — True Debian 12 (Bookworm) Linux in your browser via v86 WebAssembly";
 
 export default function OpenGraphImage() {
   return new ImageResponse(
@@ -43,7 +43,7 @@ export default function OpenGraphImage() {
           </div>
           <div style={{ display: "flex", flexDirection: "column" }}>
             <span style={{ fontSize: "28px", fontWeight: 800 }}>
-              Mysterious Terminal
+              SIMPLE VM
             </span>
             <span style={{ fontSize: "16px", color: "#cbd5e1" }}>
               simple-vm.vercel.app · Open Source

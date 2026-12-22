@@ -274,7 +274,7 @@ export function SettingsDrawer({
       className="fixed inset-0 z-50 flex justify-end bg-black/55 backdrop-blur-[2px]"
       role="dialog"
       aria-modal="true"
-      aria-label="Paramètres Mysterious Terminal"
+      aria-label="Paramètres SIMPLE VM"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}

@@ -500,7 +500,7 @@ export function DebianTerminalView({
                   <code className="text-amber-300">
                     NEXT_PUBLIC_DEBIAN_IMAGE_URL
                   </code>{" "}
-                  n&apos;est pas encore défini. Mysterious Terminal n&apos;utilise
+                  n&apos;est pas encore défini. SIMPLE VM n&apos;utilise
                   aucune simulation ni URL morte : chargez une image Debian 12{" "}
                   <code>i386</code> locale (générée via{" "}
                   <code>scripts/build-debian-image.sh</code>) ou indiquez

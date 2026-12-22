@@ -163,7 +163,7 @@ export class V86DebianController {
             ? snapshotErr.message
             : "Snapshot mémoire invalide ou incompatible";
         this.callbacks.onBootLog?.(
-          `\r\n[Mysterious Terminal] Échec du snapshot rapide (${reason}). Bascule propre sur un démarrage complet Debian 12...\r\n`
+          `\r\n[SIMPLE VM] Échec du snapshot rapide (${reason}). Bascule propre sur un démarrage complet Debian 12...\r\n`
         );
         await this.disposeEmulatorOnly();
       }

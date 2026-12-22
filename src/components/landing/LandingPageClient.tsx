@@ -159,7 +159,7 @@ export function LandingPageClient() {
             </div>
             <div>
               <span className="block text-base font-extrabold tracking-tight leading-tight">
-                Mysterious Terminal
+                SIMPLE VM
               </span>
               <span className="block text-[11px] text-[var(--text-muted)] font-terminal">
                 Debian 12 (Bookworm) i386 · v86 WASM
@@ -240,27 +240,25 @@ export function LandingPageClient() {
             {/* Aperçu visuel réaliste du prompt Debian */}
             <div className="rounded-xl border border-[var(--border-subtle)] bg-[#0c0c0c] text-[#e5e5e5] p-4 font-terminal text-xs sm:text-sm shadow-lg space-y-1.5">
               <div className="flex items-center justify-between pb-2 mb-2 border-b border-neutral-800 text-[11px] text-neutral-400">
-                <span>
-                  {username || "etudiant"}@{hostname || "debian-lab"}: ~
-                </span>
+                <span>mouhamed@AnUnKnow: ~</span>
                 <span>ttyS0 · xterm-256color</span>
               </div>
               <p>
                 <span className="text-[#8ae234] font-bold">
-                  {username || "etudiant"}@{hostname || "debian-lab"}
+                  mouhamed@AnUnKnow
                 </span>
                 :<span className="text-[#729fcf] font-bold">~</span>$ uname -srm
               </p>
               <p className="text-neutral-300">Linux 6.1.0-debian12 i686</p>
               <p>
                 <span className="text-[#8ae234] font-bold">
-                  {username || "etudiant"}@{hostname || "debian-lab"}
+                  mouhamed@AnUnKnow
                 </span>
                 :<span className="text-[#729fcf] font-bold">~</span>$ sudo apt
                 update &amp;&amp; sudo apt install -y gcc python3 git
               </p>
               <p className="text-neutral-400">
-                [sudo] password for {username || "etudiant"}:{" "}
+                [sudo] password for mouhamed:{" "}
                 <span className="inline-block w-2 h-3.5 bg-neutral-200 align-middle animate-pulse" />
               </p>
             </div>
@@ -479,12 +477,22 @@ export function LandingPageClient() {
       </main>
 
       <footer className="border-t border-[var(--border-subtle)] bg-[var(--bg-secondary)]">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-5 text-xs text-[var(--text-muted)] flex flex-col sm:flex-row items-center justify-between gap-2">
-          <span>
-            Mysterious Terminal · Open Source · Propulsé par v86 WebAssembly &amp;
-            Debian 12
-          </span>
-          <span className="font-terminal">simple-vm.vercel.app</span>
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-6 text-xs text-[var(--text-muted)] space-y-3">
+          <p className="text-center sm:text-left text-[var(--text-secondary)] leading-relaxed">
+            Pensé rigoureusement et conçu par un jeune étudiant,{" "}
+            <strong className="text-[var(--text-primary)] font-semibold">
+              Mouhamed FALL
+            </strong>
+            , en 2026, dans une volonté première d&apos;aider les étudiants —
+            partagez-le autour de vous à ceux qui en auront besoin.
+          </p>
+          <div className="pt-2 border-t border-[var(--border-subtle)]/60 flex flex-col sm:flex-row items-center justify-between gap-2">
+            <span>
+              SIMPLE VM · Open Source · Propulsé par v86 WebAssembly &amp;
+              Debian 12
+            </span>
+            <span className="font-terminal">simple-vm.vercel.app</span>
+          </div>
         </div>
       </footer>
     </div>

@@ -1,6 +1,6 @@
 {
-  "name": "Mysterious Terminal — Debian 12 Linux",
-  "short_name": "Mysterious Term",
+  "name": "SIMPLE VM — Debian 12 Linux",
+  "short_name": "SIMPLE VM",
   "description": "Véritable système d'exploitation Debian 12 (Bookworm) i386 dans votre navigateur via v86 WebAssembly. 100% hors-ligne (OPFS/PWA) et open source.",
   "start_url": "/",
   "scope": "/",

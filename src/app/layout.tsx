@@ -25,7 +25,7 @@ const ANTI_FOUC_SCRIPT = `(function(){try{var t=localStorage.getItem("mt_theme_m
 const JSON_LD_SOFTWARE = {
   "@context": "https://schema.org",
   "@type": "SoftwareApplication",
-  name: "Mysterious Terminal",
+  name: "SIMPLE VM",
   applicationCategory: "DeveloperApplication",
   operatingSystem: "Debian 12 (Bookworm) i386 via WebAssembly",
   url: APP_URL,
@@ -38,12 +38,12 @@ const JSON_LD_SOFTWARE = {
 export const metadata: Metadata = {
   metadataBase: new URL(APP_URL),
   title: {
-    default: "Mysterious Terminal — Vrai Debian 12 Linux dans le navigateur",
-    template: "%s | Mysterious Terminal",
+    default: "SIMPLE VM — Vrai Debian 12 Linux dans le navigateur",
+    template: "%s | SIMPLE VM",
   },
   description:
     "Exécutez un véritable système d'exploitation Debian 12 (Bookworm) i386 dans votre navigateur grâce à v86 WebAssembly. 100% hors-ligne (OPFS/PWA), open source et prêt pour les TP Linux. Run a real Debian 12 Linux OS in your browser.",
-  applicationName: "Mysterious Terminal",
+  applicationName: "SIMPLE VM",
   manifest: "/manifest.json",
   alternates: {
     canonical: "/",
@@ -66,16 +66,16 @@ export const metadata: Metadata = {
   openGraph: {
     type: "website",
     url: APP_URL,
-    siteName: "Mysterious Terminal",
+    siteName: "SIMPLE VM",
     locale: "fr_FR",
     alternateLocale: ["en_US"],
-    title: "Mysterious Terminal — Vrai Debian 12 Linux dans le navigateur",
+    title: "SIMPLE VM — Vrai Debian 12 Linux dans le navigateur",
     description:
       "Un vrai système Linux Debian 12 (Bookworm) i386 exécuté à 100% dans votre navigateur via v86 WebAssembly. Hors-ligne (OPFS/PWA), open source, avec accès apt/curl/git.",
   },
   twitter: {
     card: "summary_large_image",
-    title: "Mysterious Terminal — Real Debian 12 Linux in your Browser",
+    title: "SIMPLE VM — Real Debian 12 Linux in your Browser",
     description:
       "True Debian 12 (Bookworm) i386 OS powered by v86 WebAssembly, xterm.js, OPFS offline cache & Wisp relay. Open source.",
   },
@@ -88,7 +88,7 @@ export const metadata: Metadata = {
   },
   appleWebApp: {
     capable: true,
-    title: "Mysterious Terminal",
+    title: "SIMPLE VM",
     statusBarStyle: "black-translucent",
   },
   keywords: [

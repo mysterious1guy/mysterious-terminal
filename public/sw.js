@@ -7,9 +7,9 @@
  * Les images disque Debian lourdes (>50 Mo) et snapshots sont gérés dans OPFS.
  */
 
-const CACHE_VERSION = "mt-shell-v2";
+const CACHE_VERSION = "mt-shell-v3";
 const V86_CACHE = "mt-v86-runtime-v1";
-const RUNTIME_CACHE = "mt-runtime-v2";
+const RUNTIME_CACHE = "mt-runtime-v3";
 
 const PRECACHE_SHELL = [
   "/",
@@ -144,7 +144,7 @@ async function networkFirstNavigation(request) {
     if (fallbackHome) return fallbackHome;
 
     return new Response(
-      "<!doctype html><html lang='fr'><meta charset='utf-8'><title>Hors-ligne — Mysterious Terminal</title><body style='background:#070709;color:#f8f5f5;font-family:monospace;padding:2rem'><h1>Mysterious Terminal (Hors-ligne)</h1><p>Cette page n'est pas encore en cache. Reconnectez-vous une fois pour activer le mode hors-ligne complet.</p></body></html>",
+      "<!doctype html><html lang='fr'><meta charset='utf-8'><title>Hors-ligne — SIMPLE VM</title><body style='background:#070709;color:#f8f5f5;font-family:monospace;padding:2rem'><h1>SIMPLE VM (Hors-ligne)</h1><p>Cette page n'est pas encore en cache. Reconnectez-vous une fois pour activer le mode hors-ligne complet.</p></body></html>",
       {
         status: 503,
         headers: { "Content-Type": "text/html; charset=utf-8" },
