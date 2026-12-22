@@ -26,6 +26,7 @@ interface DesktopWindowProps {
   titlebarRight?: React.ReactNode;
   bodyClassName?: string;
   appearance?: "dark" | "light";
+  mobileDockClearance?: boolean;
   onFocus: () => void;
   onClose: () => void;
   onMinimize: () => void;
@@ -50,6 +51,7 @@ export function DesktopWindow({
   titlebarRight,
   bodyClassName = "",
   appearance = "dark",
+  mobileDockClearance = false,
   onFocus,
   onClose,
   onMinimize,
@@ -58,7 +60,17 @@ export function DesktopWindow({
   children,
 }: DesktopWindowProps) {
   const [bounds, setBounds] = useState<WindowBounds>(initialBounds);
+  const [isMobileScreen, setIsMobileScreen] = useState(false);
   const windowRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const checkMobile = () => {
+      setIsMobileScreen(window.innerWidth < 768);
+    };
+    checkMobile();
+    window.addEventListener("resize", checkMobile);
+    return () => window.removeEventListener("resize", checkMobile);
+  }, []);
   const dragStateRef = useRef<{
     mode: "drag" | "resize";
     startX: number;
@@ -66,14 +78,14 @@ export function DesktopWindow({
     origin: WindowBounds;
   } | null>(null);
 
-  // Recalcule la géométrie enfant (xterm.fit) lors des bascules plein écran / ouverture
+  // Recalcule la géométrie enfant (xterm.fit) lors des bascules plein écran / mobile / ouverture
   useEffect(() => {
     if (!open || minimized) return;
     const t = window.setTimeout(() => {
       onBoundsChange?.();
     }, 60);
     return () => window.clearTimeout(t);
-  }, [maximized, minimized, open, onBoundsChange]);
+  }, [isMobileScreen, maximized, minimized, mobileDockClearance, open, onBoundsChange]);
 
   const handlePointerDownDrag = useCallback(
     (e: React.PointerEvent<HTMLDivElement>) => {
@@ -173,12 +185,15 @@ export function DesktopWindow({
   if (!open && !keepMountedWhenClosed) return null;
 
   const isHidden = !open || minimized;
-  const effectiveMaximized = hideChrome || maximized;
+  const effectiveMaximized = hideChrome || maximized || isMobileScreen;
 
   const containerStyle: React.CSSProperties = effectiveMaximized
     ? {
         position: "absolute",
-        inset: 0,
+        top: 0,
+        left: 0,
+        right: 0,
+        bottom: isMobileScreen && mobileDockClearance && !hideChrome ? 76 : 0,
         zIndex,
       }
     : {

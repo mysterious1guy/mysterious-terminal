@@ -230,11 +230,13 @@ export function LandingPageClient() {
             </h1>
 
             <p className="text-base sm:text-lg text-[var(--text-secondary)] leading-relaxed">
-              Zéro simulation JavaScript, zéro serveur backend : un authentique
-              noyau Linux <strong>Debian</strong> exécuté
-              localement en WebAssembly via <code>v86</code>. Installez vos
-              paquets avec <code>sudo apt install</code>, compilez en C, testez
-              vos permissions et sauvegardez votre machine hors-ligne dans OPFS.
+              Oubliez les installations lourdes de VirtualBox : ouvrez un{" "}
+              <strong>véritable environnement Linux Debian</strong> directement
+              dans votre navigateur. Exécutez vos commandes Linux, écrivez vos{" "}
+              <strong>scripts Bash</strong>, naviguez dans un gestionnaire de
+              fichiers synchronisé en temps réel, testez <code>sudo</code> et
+              vos permissions, et retrouvez votre machine hors-ligne grâce à
+              OPFS.
             </p>
 
             {/* Aperçu visuel réaliste du prompt Debian */}
@@ -254,11 +256,11 @@ export function LandingPageClient() {
                 <span className="text-[#8ae234] font-bold">
                   mouhamed@AnUnKnow
                 </span>
-                :<span className="text-[#729fcf] font-bold">~</span>$ sudo apt
-                update &amp;&amp; sudo apt install -y gcc python3 git
+                :<span className="text-[#729fcf] font-bold">~</span>$ mkdir
+                tp-linux &amp;&amp; chmod +x script.sh &amp;&amp; ./script.sh
               </p>
-              <p className="text-neutral-400">
-                [sudo] password for mouhamed:{" "}
+              <p className="text-neutral-300">
+                Bienvenue sur SIMPLE VM — 100% Debian Linux !{" "}
                 <span className="inline-block w-2 h-3.5 bg-neutral-200 align-middle animate-pulse" />
               </p>
             </div>

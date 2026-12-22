@@ -27,17 +27,13 @@ interface ThemeContextValue {
 const ThemeContext = createContext<ThemeContextValue | null>(null);
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
-  const [theme, setThemeState] = useState<AppThemeMode>("dark");
+  const [theme, setThemeState] = useState<AppThemeMode>("light");
   const [keepDebianClassicBg, setKeepDebianClassicBgState] = useState(true);
 
   useEffect(() => {
     const savedTheme = window.localStorage.getItem(THEME_STORAGE_KEY);
     const initialTheme: AppThemeMode =
-      savedTheme === "light" || savedTheme === "dark"
-        ? savedTheme
-        : window.matchMedia("(prefers-color-scheme: light)").matches
-          ? "light"
-          : "dark";
+      savedTheme === "light" || savedTheme === "dark" ? savedTheme : "light";
 
     setThemeState(initialTheme);
     document.documentElement.dataset.theme = initialTheme;

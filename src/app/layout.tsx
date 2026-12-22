@@ -20,7 +20,7 @@ const APP_URL = (
   process.env.NEXT_PUBLIC_APP_URL || "https://simple-vm.vercel.app"
 ).replace(/\/$/, "");
 
-const ANTI_FOUC_SCRIPT = `(function(){try{var t=localStorage.getItem("mt_theme_mode");if(t!=="light"&&t!=="dark"){t=window.matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";}document.documentElement.dataset.theme=t;}catch(e){document.documentElement.dataset.theme="dark";}})();`;
+const ANTI_FOUC_SCRIPT = `(function(){try{var t=localStorage.getItem("mt_theme_mode");if(t!=="light"&&t!=="dark"){t="light";}document.documentElement.dataset.theme=t;}catch(e){document.documentElement.dataset.theme="light";}})();`;
 
 const JSON_LD_SOFTWARE = {
   "@context": "https://schema.org",
@@ -118,6 +118,10 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  viewportFit: "cover",
+  interactiveWidget: "resizes-content",
   themeColor: [
     { media: "(prefers-color-scheme: light)", color: "#0d2b6b" },
     { media: "(prefers-color-scheme: dark)", color: "#070709" },

@@ -123,6 +123,40 @@ export default function TerminalWorkspaceClient() {
   const [isSavingSession, setIsSavingSession] = useState(false);
   const [lastSavedAt, setLastSavedAt] = useState<string | null>(null);
   const [actionFeedback, setActionFeedback] = useState<string | null>(null);
+  const [viewportHeight, setViewportHeight] = useState<number | null>(null);
+  const [isVirtualKeyboardOpen, setIsVirtualKeyboardOpen] = useState(false);
+
+  // Adaptation temps réel au viewport mobile & au clavier virtuel (iOS/Android visualViewport)
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!vv) return;
+
+    const handleViewportUpdate = () => {
+      const nextHeight = Math.round(vv.height);
+      const isNarrow = window.innerWidth < 768;
+      const keyboardVisible = isNarrow && vv.height < window.innerHeight * 0.78;
+      setViewportHeight(isNarrow ? nextHeight : null);
+      setIsVirtualKeyboardOpen(keyboardVisible);
+
+      if (keyboardVisible) {
+        window.scrollTo(0, 0);
+      }
+      window.setTimeout(() => {
+        terminalHandleRef.current?.fit();
+      }, 60);
+    };
+
+    handleViewportUpdate();
+    vv.addEventListener("resize", handleViewportUpdate);
+    vv.addEventListener("scroll", handleViewportUpdate);
+    window.addEventListener("resize", handleViewportUpdate);
+
+    return () => {
+      vv.removeEventListener("resize", handleViewportUpdate);
+      vv.removeEventListener("scroll", handleViewportUpdate);
+      window.removeEventListener("resize", handleViewportUpdate);
+    };
+  }, []);
 
   const flashFeedback = useCallback((msg: string) => {
     setActionFeedback(msg);
@@ -1007,8 +1041,16 @@ export default function TerminalWorkspaceClient() {
     });
   }, [hydrateFromOpfsAndBoot, initialIntent, runtimeConfig]);
 
+  const handleSendMobileKey = useCallback((seq: string) => {
+    controllerRef.current?.sendInput(seq);
+    terminalHandleRef.current?.focus();
+  }, []);
+
   return (
-    <div className="h-screen w-screen flex flex-col overflow-hidden bg-[var(--bg-primary)] text-[var(--text-primary)]">
+    <div
+      className="h-[100dvh] w-screen flex flex-col overflow-hidden bg-[var(--bg-primary)] text-[var(--text-primary)]"
+      style={viewportHeight ? { height: `${viewportHeight}px` } : undefined}
+    >
       {/* Input caché pour l'import de session (.mt-session / .state) */}
       <input
         ref={importInputRef}
@@ -1172,6 +1214,7 @@ export default function TerminalWorkspaceClient() {
           hideChrome={status !== "ready"}
           keepMountedWhenClosed
           appearance={terminalThemeMode}
+          mobileDockClearance={!isVirtualKeyboardOpen}
           zIndex={status !== "ready" ? 30 : focusedApp === "terminal" ? 25 : 15}
           isFocused={focusedApp === "terminal"}
           initialBounds={{ x: 64, y: 24, width: 820, height: 480 }}
@@ -1356,6 +1399,7 @@ export default function TerminalWorkspaceClient() {
               open={filesWin.open}
               minimized={filesWin.minimized}
               maximized={filesWin.maximized}
+              mobileDockClearance={!isVirtualKeyboardOpen}
               zIndex={focusedApp === "files" ? 25 : 15}
               isFocused={focusedApp === "files"}
               initialBounds={{ x: 110, y: 48, width: 840, height: 500 }}
@@ -1451,10 +1495,11 @@ export default function TerminalWorkspaceClient() {
               />
             </DesktopWindow>
 
-            {/* Dock flottant centré en bas avec les 3 applications (Fichiers, Terminal, Paramètres) */}
-            <div className="pointer-events-none absolute bottom-3 inset-x-0 z-40 flex justify-center">
+            {/* Dock flottant centré en bas (masqué sur mobile pendant la saisie au clavier virtuel) */}
+            {!isVirtualKeyboardOpen && (
+            <div className="pointer-events-none absolute bottom-2 sm:bottom-3 inset-x-0 z-40 flex justify-center">
               <div
-                className={`pointer-events-auto flex items-center gap-3 px-3.5 py-2 rounded-2xl backdrop-blur-xl border shadow-[0_14px_40px_rgba(0,0,0,0.45)] ${
+                className={`pointer-events-auto flex items-center gap-3 px-3.5 py-1.5 sm:py-2 rounded-2xl backdrop-blur-xl border shadow-[0_14px_40px_rgba(0,0,0,0.45)] ${
                   theme === "dark"
                     ? "bg-[#161a24]/80 border-white/15"
                     : "bg-slate-900/65 border-white/30"
@@ -1467,7 +1512,7 @@ export default function TerminalWorkspaceClient() {
                   title="Fichiers (Gestionnaire de fichiers Debian)"
                   aria-label="Ouvrir Fichiers"
                 >
-                  <DockFilesIcon className="w-11 h-11 drop-shadow-[0_4px_10px_rgba(0,0,0,0.5)]" />
+                  <DockFilesIcon className="w-10 h-10 sm:w-11 sm:h-11 drop-shadow-[0_4px_10px_rgba(0,0,0,0.5)]" />
                   <span
                     className={`mt-1 w-1.5 h-1.5 rounded-full transition-opacity ${
                       filesWin.open
@@ -1486,7 +1531,7 @@ export default function TerminalWorkspaceClient() {
                   title="Terminal (Debian)"
                   aria-label="Ouvrir Terminal"
                 >
-                  <DockTerminalIcon className="w-11 h-11 drop-shadow-[0_4px_10px_rgba(0,0,0,0.5)]" />
+                  <DockTerminalIcon className="w-10 h-10 sm:w-11 sm:h-11 drop-shadow-[0_4px_10px_rgba(0,0,0,0.5)]" />
                   <span
                     className={`mt-1 w-1.5 h-1.5 rounded-full transition-opacity ${
                       terminalWin.open
@@ -1505,7 +1550,7 @@ export default function TerminalWorkspaceClient() {
                   title="Paramètres (Profil Debian à chaud, OPFS & Sauvegarde)"
                   aria-label="Ouvrir Paramètres"
                 >
-                  <DockSettingsIcon className="w-11 h-11 drop-shadow-[0_4px_10px_rgba(0,0,0,0.5)]" />
+                  <DockSettingsIcon className="w-10 h-10 sm:w-11 sm:h-11 drop-shadow-[0_4px_10px_rgba(0,0,0,0.5)]" />
                   <span
                     className={`mt-1 w-1.5 h-1.5 rounded-full transition-opacity ${
                       settingsOpen
@@ -1516,11 +1561,43 @@ export default function TerminalWorkspaceClient() {
                 </button>
               </div>
             </div>
+            )}
           </>
         )}
       </main>
 
-      {/* Barre inférieure : raccourcis, auto-save & COOP/COEP */}
+      {/* Barre de touches Linux rapides pour téléphone (juste au-dessus du clavier virtuel) */}
+      {status === "ready" && terminalWin.open && !terminalWin.minimized && focusedApp === "terminal" && (
+        <div
+          className="md:hidden shrink-0 px-2 py-1.5 border-t border-[var(--border-subtle)] bg-[var(--bg-secondary)] flex items-center gap-1.5 overflow-x-auto select-none"
+          onMouseDown={(e) => e.preventDefault()}
+        >
+          {[
+            { label: "Tab", seq: "\t" },
+            { label: "Ctrl+C", seq: "\x03" },
+            { label: "↑", seq: "\x1b[A" },
+            { label: "↓", seq: "\x1b[B" },
+            { label: "/", seq: "/" },
+            { label: "-", seq: "-" },
+            { label: "~", seq: "~" },
+            { label: "|", seq: "|" },
+            { label: "Esc", seq: "\x1b" },
+          ].map((item) => (
+            <button
+              key={item.label}
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => handleSendMobileKey(item.seq)}
+              className="shrink-0 px-2.5 py-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-elevated)] active:bg-[var(--accent-primary)] active:text-white font-terminal text-xs font-semibold text-[var(--text-primary)] cursor-pointer"
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* Barre inférieure desktop : raccourcis, auto-save & COOP/COEP (masquée sur mobile clavier ouvert) */}
+      {!isVirtualKeyboardOpen && (
       <footer className="h-7 shrink-0 px-3 sm:px-4 border-t border-[var(--border-subtle)] bg-[var(--bg-secondary)] text-[11px] text-[var(--text-muted)] flex items-center justify-between gap-3">
         <div className="flex items-center gap-3 truncate">
           <span>
@@ -1557,6 +1634,7 @@ export default function TerminalWorkspaceClient() {
           </span>
         </div>
       </footer>
+      )}
 
       {/* Panneau latéral Paramètres (sans fermer ni interrompre le terminal) */}
       <SettingsDrawer

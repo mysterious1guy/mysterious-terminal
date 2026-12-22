@@ -331,9 +331,47 @@ export function DebianFileManager({
   };
 
   return (
-    <div className="flex flex-1 min-h-0 bg-[#151820] text-neutral-100 select-none">
-      {/* Barre latérale gauche sombre translucide (style Nautilus personnalisé) */}
-      <aside className="w-44 sm:w-52 shrink-0 bg-[#1e222b] border-r border-white/10 flex flex-col py-2.5 px-2 overflow-y-auto">
+    <div className="flex flex-col sm:flex-row flex-1 min-h-0 bg-[#151820] text-neutral-100 select-none">
+      {/* Barre rapide horizontale des dossiers sur téléphone (< sm) */}
+      <nav
+        aria-label="Emplacements rapides"
+        className="flex sm:hidden items-center gap-1.5 px-2.5 py-2 bg-[#1e222b] border-b border-white/10 overflow-x-auto shrink-0"
+      >
+        {sidebarPlaces.map((place) => {
+          const Icon = place.icon;
+          const active = currentPath === place.path;
+          return (
+            <button
+              key={place.path}
+              type="button"
+              onClick={() => navigate(place.path)}
+              className={`shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium transition-colors cursor-pointer ${
+                active
+                  ? "bg-sky-500/25 text-white border border-sky-400/40"
+                  : "bg-white/5 text-neutral-300 border border-white/10"
+              }`}
+            >
+              <Icon className="w-3.5 h-3.5 shrink-0 text-sky-400/90" />
+              <span>{place.label}</span>
+            </button>
+          );
+        })}
+        <button
+          type="button"
+          onClick={() => navigate("/")}
+          className={`shrink-0 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-medium transition-colors cursor-pointer ${
+            currentPath === "/"
+              ? "bg-sky-500/25 text-white border border-sky-400/40"
+              : "bg-white/5 text-neutral-300 border border-white/10"
+          }`}
+        >
+          <HardDrive className="w-3.5 h-3.5 shrink-0 text-neutral-400" />
+          <span>/</span>
+        </button>
+      </nav>
+
+      {/* Barre latérale gauche sombre translucide sur tablette & PC (>= sm) */}
+      <aside className="hidden sm:flex w-44 md:w-52 shrink-0 bg-[#1e222b] border-r border-white/10 flex-col py-2.5 px-2 overflow-y-auto">
         <div className="space-y-0.5">
           {sidebarPlaces.map((place) => {
             const Icon = place.icon;
