@@ -149,7 +149,7 @@ export class V86DebianController {
     if (!hasDiskSource) {
       this.setStatus(
         "needs-image",
-        "Aucune image disque Debian 12 i386 n'est configurée ou chargée localement."
+        "Aucune image disque Debian n'est configurée ou chargée localement."
       );
       return;
     }
@@ -170,7 +170,7 @@ export class V86DebianController {
             ? snapshotErr.message
             : "Snapshot mémoire invalide ou incompatible";
         this.callbacks.onBootLog?.(
-          `\r\n[SIMPLE VM] Échec du snapshot rapide (${reason}). Bascule propre sur un démarrage complet Debian 12...\r\n`
+          `\r\n[SIMPLE VM] Échec du snapshot rapide (${reason}). Bascule propre sur un démarrage complet Debian...\r\n`
         );
         await this.disposeEmulatorOnly();
       }
@@ -190,8 +190,8 @@ export class V86DebianController {
       useSnapshot
         ? params.media.isSavedUserSession
           ? "Restauration de votre session Debian sauvegardée..."
-          : "Chargement du snapshot mémoire rapide Debian 12..."
-        : "Démarrage complet du noyau Linux Debian 12 (i386)..."
+          : "Chargement du snapshot mémoire rapide Debian..."
+        : "Démarrage complet du noyau Linux Debian..."
     );
 
     const V86Ctor = await loadV86Constructor();
@@ -276,7 +276,7 @@ export class V86DebianController {
               ? Math.min(100, Math.round((evt.loaded / total) * 100))
               : null;
           this.callbacks.onDownloadProgress?.({
-            assetName: evt.file_name || "Debian 12",
+            assetName: evt.file_name || "Debian",
             loadedBytes: evt.loaded,
             totalBytes: total,
             percent,
@@ -358,8 +358,8 @@ export class V86DebianController {
     this.setStatus(
       "booting",
       fromInitialSnapshot
-        ? "Réveil de la console série Debian 12..."
-        : "Démarrage du noyau Linux Debian 12 (ttyS0)..."
+        ? "Réveil de la console série Debian..."
+        : "Démarrage du noyau Linux Debian (ttyS0)..."
     );
 
     // Si on part d'un snapshot déjà sur un shell root, un retour chariot + sonde déclenche
@@ -586,7 +586,7 @@ export class V86DebianController {
     this.phase = "revealed";
     this.hiddenStreamBuffer = "";
 
-    this.setStatus("ready", "Machine Debian 12 prête.");
+    this.setStatus("ready", "Machine Debian prête.");
     this.callbacks.onReady?.();
 
     // Ctrl+L redessine proprement le prompt `utilisateur@machine:~$ ` en haut d'écran

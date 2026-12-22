@@ -364,7 +364,7 @@ export function DebianTerminalView({
         <div
           ref={containerRef}
           className="w-full h-full overflow-hidden"
-          aria-label="Terminal Linux Debian 12"
+          aria-label="Terminal Linux Debian"
         />
       </div>
 
@@ -391,7 +391,7 @@ export function DebianTerminalView({
                 </h2>
                 <p className="text-sm text-neutral-300">{statusDetail}</p>
                 <p className="text-xs font-terminal text-emerald-400/90">
-                  {username}@{hostname}:~$ · Debian 12 (Bookworm) i386 · v86 WASM
+                  {username}@{hostname}:~$ · Debian Linux · v86 WASM
                 </p>
               </div>
             </div>
@@ -499,14 +499,14 @@ export function DebianTerminalView({
               </div>
               <div>
                 <h2 className="text-lg font-bold text-white">
-                  Image disque Debian 12 (i386) requise
+                  Image disque Debian requise
                 </h2>
                 <p className="text-sm text-neutral-300 mt-1">
                   <code className="text-amber-300">
                     NEXT_PUBLIC_DEBIAN_IMAGE_URL
                   </code>{" "}
                   n&apos;est pas encore défini. SIMPLE VM n&apos;utilise
-                  aucune simulation ni URL morte : chargez une image Debian 12{" "}
+                  aucune simulation ni URL morte : chargez une image Debian{" "}
                   <code>i386</code> locale (générée via{" "}
                   <code>scripts/build-debian-image.sh</code>) ou indiquez
                   l&apos;URL de votre CDN (Cloudflare R2 / GitHub Releases /
@@ -524,7 +524,7 @@ export function DebianTerminalView({
                 </div>
                 <div className="space-y-2 text-xs">
                   <label className="block text-neutral-400">
-                    Image disque Debian 12 i386 (<code>.img</code> /{" "}
+                    Image disque Debian (<code>.img</code> /{" "}
                     <code>.raw</code>) *
                     <input
                       type="file"
@@ -573,7 +573,7 @@ export function DebianTerminalView({
                 </div>
                 <div className="space-y-2 text-xs">
                   <label className="block text-neutral-400">
-                    URL de l&apos;image disque Debian 12 i386 *
+                    URL de l&apos;image disque Debian *
                     <input
                       type="url"
                       value={customImageUrl}

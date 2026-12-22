@@ -6,7 +6,7 @@ export const size = {
 };
 export const contentType = "image/png";
 export const alt =
-  "SIMPLE VM — True Debian 12 (Bookworm) Linux in your browser via v86 WebAssembly";
+  "SIMPLE VM — True Debian Linux in your browser via v86 WebAssembly";
 
 export default function OpenGraphImage() {
   return new ImageResponse(
@@ -60,7 +60,7 @@ export default function OpenGraphImage() {
               letterSpacing: "-0.02em",
             }}
           >
-            True Debian 12 (Bookworm) Linux in your browser.
+            True Debian Linux in your browser.
           </div>
           <div style={{ fontSize: "24px", color: "#e2b8be" }}>
             v86 WebAssembly · 100% Offline-first (OPFS / PWA) · Real apt, sudo &amp;

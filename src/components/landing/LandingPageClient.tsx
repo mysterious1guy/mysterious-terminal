@@ -162,7 +162,7 @@ export function LandingPageClient() {
                 SIMPLE VM
               </span>
               <span className="block text-[11px] text-[var(--text-muted)] font-terminal">
-                Debian 12 (Bookworm) i386 · v86 WASM
+                Debian Linux · v86 WASM
               </span>
             </div>
           </div>
@@ -226,12 +226,12 @@ export function LandingPageClient() {
 
             <h1 className="text-3xl sm:text-5xl font-extrabold tracking-tight leading-[1.1]">
               Un <span className="text-[var(--accent-primary)]">vrai</span>{" "}
-              système Debian 12, instantanément dans votre navigateur.
+              système Debian, instantanément dans votre navigateur.
             </h1>
 
             <p className="text-base sm:text-lg text-[var(--text-secondary)] leading-relaxed">
               Zéro simulation JavaScript, zéro serveur backend : un authentique
-              noyau Linux <strong>Debian 12 (Bookworm) i386</strong> exécuté
+              noyau Linux <strong>Debian</strong> exécuté
               localement en WebAssembly via <code>v86</code>. Installez vos
               paquets avec <code>sudo apt install</code>, compilez en C, testez
               vos permissions et sauvegardez votre machine hors-ligne dans OPFS.
@@ -249,7 +249,7 @@ export function LandingPageClient() {
                 </span>
                 :<span className="text-[#729fcf] font-bold">~</span>$ uname -srm
               </p>
-              <p className="text-neutral-300">Linux 6.1.0-debian12 i686</p>
+              <p className="text-neutral-300">Linux 6.1.0-debian i686</p>
               <p>
                 <span className="text-[#8ae234] font-bold">
                   mouhamed@AnUnKnow
@@ -346,7 +346,7 @@ export function LandingPageClient() {
                 <h2 className="text-xl font-extrabold tracking-tight">
                   {savedSession
                     ? "Ou démarrer une nouvelle machine"
-                    : "Configurer votre machine Debian 12"}
+                    : "Configurer votre machine Debian"}
                 </h2>
                 <p className="text-xs sm:text-sm text-[var(--text-muted)]">
                   Ces identifiants sont injectés localement dans{" "}
@@ -481,7 +481,7 @@ export function LandingPageClient() {
           <div className="flex flex-col sm:flex-row items-center justify-between gap-2">
             <span>
               SIMPLE VM · Open Source · Propulsé par v86 WebAssembly &amp;
-              Debian 12
+              Debian
             </span>
             <span className="font-terminal">simple-vm.vercel.app</span>
           </div>

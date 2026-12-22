@@ -27,22 +27,22 @@ const JSON_LD_SOFTWARE = {
   "@type": "SoftwareApplication",
   name: "SIMPLE VM",
   applicationCategory: "DeveloperApplication",
-  operatingSystem: "Debian 12 (Bookworm) i386 via WebAssembly",
+  operatingSystem: "Debian Linux via WebAssembly",
   url: APP_URL,
   inLanguage: ["fr", "en"],
   isAccessibleForFree: true,
   description:
-    "Open-source browser-based real Debian 12 (Bookworm) i386 Linux OS powered by v86 WebAssembly, xterm.js, OPFS offline persistence, and a stateless Wisp network relay.",
+    "Open-source browser-based real Debian Linux OS powered by v86 WebAssembly, xterm.js, OPFS offline persistence, and a stateless Wisp network relay.",
 };
 
 export const metadata: Metadata = {
   metadataBase: new URL(APP_URL),
   title: {
-    default: "SIMPLE VM — Vrai Debian 12 Linux dans le navigateur",
+    default: "SIMPLE VM — Vrai Debian Linux dans le navigateur",
     template: "%s | SIMPLE VM",
   },
   description:
-    "Exécutez un véritable système d'exploitation Debian 12 (Bookworm) i386 dans votre navigateur grâce à v86 WebAssembly. 100% hors-ligne (OPFS/PWA), open source et prêt pour les TP Linux. Run a real Debian 12 Linux OS in your browser.",
+    "Exécutez un véritable système d'exploitation Debian dans votre navigateur grâce à v86 WebAssembly. 100% hors-ligne (OPFS/PWA), open source et prêt pour les TP Linux. Run a real Debian Linux OS in your browser.",
   applicationName: "SIMPLE VM",
   manifest: "/manifest.json",
   alternates: {
@@ -69,15 +69,15 @@ export const metadata: Metadata = {
     siteName: "SIMPLE VM",
     locale: "fr_FR",
     alternateLocale: ["en_US"],
-    title: "SIMPLE VM — Vrai Debian 12 Linux dans le navigateur",
+    title: "SIMPLE VM — Vrai Debian Linux dans le navigateur",
     description:
-      "Un vrai système Linux Debian 12 (Bookworm) i386 exécuté à 100% dans votre navigateur via v86 WebAssembly. Hors-ligne (OPFS/PWA), open source, avec accès apt/curl/git.",
+      "Un vrai système Linux Debian exécuté à 100% dans votre navigateur via v86 WebAssembly. Hors-ligne (OPFS/PWA), open source et prêt pour les TP Linux.",
   },
   twitter: {
     card: "summary_large_image",
-    title: "SIMPLE VM — Real Debian 12 Linux in your Browser",
+    title: "SIMPLE VM — Real Debian Linux in your Browser",
     description:
-      "True Debian 12 (Bookworm) i386 OS powered by v86 WebAssembly, xterm.js, OPFS offline cache & Wisp relay. Open source.",
+      "True Debian Linux OS powered by v86 WebAssembly, xterm.js & OPFS offline cache. Open source.",
   },
   icons: {
     icon: [

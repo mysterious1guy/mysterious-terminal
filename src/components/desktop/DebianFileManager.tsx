@@ -609,7 +609,7 @@ export function DebianFileManager({
           ) : !isVmReady ? (
             <div className="h-full flex flex-col items-center justify-center gap-2 text-neutral-400 text-xs">
               <Loader2 className="w-5 h-5 animate-spin text-sky-400" />
-              <span>En attente du démarrage de Debian 12...</span>
+              <span>En attente du démarrage de Debian...</span>
             </div>
           ) : filteredEntries.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center gap-2 text-neutral-400 text-xs">

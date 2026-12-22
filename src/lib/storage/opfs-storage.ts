@@ -495,7 +495,7 @@ class OPFSStorageManager {
       (!params.url || cachedMeta?.sourceUrl === params.url || isOffline)
     ) {
       params.onProgress?.({
-        assetName: cachedMeta?.label || "Debian 12 (Bookworm) i386",
+        assetName: cachedMeta?.label || "Debian Linux",
         loadedBytes: cachedBuffer.byteLength,
         totalBytes: cachedBuffer.byteLength,
         percent: 100,
@@ -505,14 +505,14 @@ class OPFSStorageManager {
     }
 
     if (!params.url) {
-      throw new Error("Aucune image Debian 12 en cache et aucune URL configurée.");
+      throw new Error("Aucune image Debian en cache et aucune URL configurée.");
     }
 
     const buffer = await this.downloadAndCacheAsset({
       url: params.url,
       filename: STORAGE_FILES.diskImage,
       metaFilename: STORAGE_FILES.diskMeta,
-      label: "Debian 12 (Bookworm) i386",
+      label: "Debian Linux",
       expectedSizeBytes: params.expectedSizeBytes,
       expectedSha256: params.expectedSha256,
       onProgress: params.onProgress,

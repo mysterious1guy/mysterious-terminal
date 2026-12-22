@@ -413,7 +413,7 @@ export default function TerminalWorkspaceClient() {
       if (!cachedDiskFile && !params.imageUrl) {
         setStatus("needs-image");
         setStatusDetail(
-          "Aucune image disque Debian 12 i386 en cache OPFS ni URL CDN configurée."
+          "Aucune image disque Debian en cache OPFS ni URL CDN configurée."
         );
         return;
       }
@@ -422,8 +422,8 @@ export default function TerminalWorkspaceClient() {
         setStatus("downloading-assets");
         setStatusDetail(
           cachedDiskFile
-            ? "Ouverture de l'image Debian 12 depuis le cache local OPFS..."
-            : "Connexion au streaming disque Debian 12 (HTTP Range)..."
+            ? "Ouverture de l'image Debian depuis le cache local OPFS..."
+            : "Connexion au streaming disque Debian (HTTP Range)..."
         );
 
         const biosAssets = await opfsStorage.ensureBiosAssets();
@@ -432,7 +432,7 @@ export default function TerminalWorkspaceClient() {
         if (cachedDiskFile) {
           setDownloadProgress({
             assetName:
-              cachedDiskFile.meta?.label || "Debian 12 (Bookworm) i386",
+              cachedDiskFile.meta?.label || "Debian Linux",
             loadedBytes: cachedDiskFile.file.size,
             totalBytes: cachedDiskFile.file.size,
             percent: 100,
@@ -818,7 +818,7 @@ export default function TerminalWorkspaceClient() {
   const handleResetMachine = useCallback(async () => {
     await opfsStorage.clearSavedSession();
     setLastSavedAt(null);
-    flashFeedback("Session réinitialisée — redémarrage propre de Debian 12");
+    flashFeedback("Session réinitialisée — redémarrage propre de Debian");
 
     const effectiveImageUrl =
       initialIntent.customImageUrl || runtimeConfig.debianImageUrl;
@@ -842,7 +842,7 @@ export default function TerminalWorkspaceClient() {
     bootMediaRef.current = null;
     setLastSavedAt(null);
     setStatus("needs-image");
-    setStatusDetail("Cache OPFS vidé. Rechargez ou téléchargez l'image Debian 12.");
+    setStatusDetail("Cache OPFS vidé. Rechargez ou téléchargez l'image Debian.");
     setSettingsOpen(false);
     flashFeedback("Cache OPFS entièrement vidé");
   }, [flashFeedback, refreshOfflineReadiness]);
@@ -1478,7 +1478,7 @@ export default function TerminalWorkspaceClient() {
                   type="button"
                   onClick={handleDockClickTerminal}
                   className="group relative flex flex-col items-center cursor-pointer transition-transform duration-150 hover:-translate-y-1 hover:scale-110 active:scale-95"
-                  title="Terminal (Debian 12)"
+                  title="Terminal (Debian)"
                   aria-label="Ouvrir Terminal"
                 >
                   <DockTerminalIcon className="w-11 h-11 drop-shadow-[0_4px_10px_rgba(0,0,0,0.5)]" />

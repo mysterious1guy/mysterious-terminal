@@ -633,7 +633,7 @@ export function SettingsDrawer({
                   </div>
                   <div className="flex items-center justify-between">
                     <span className="text-[var(--text-muted)]">
-                      Image Debian 12
+                      Image Debian
                     </span>
                     <span className="font-terminal">
                       {formatBytes(storageReport.cachedImageBytes)}
