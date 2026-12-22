@@ -478,21 +478,23 @@ export function LandingPageClient() {
 
       <footer className="border-t border-[var(--border-subtle)] bg-[var(--bg-secondary)]">
         <div className="max-w-6xl mx-auto px-4 sm:px-6 py-6 text-xs text-[var(--text-muted)] space-y-3">
-          <p className="text-center sm:text-left text-[var(--text-secondary)] leading-relaxed">
-            Pensé rigoureusement et conçu par un jeune étudiant,{" "}
-            <strong className="text-[var(--text-primary)] font-semibold">
-              Mouhamed FALL
-            </strong>
-            , en 2026, dans une volonté première d&apos;aider les étudiants —
-            partagez-le autour de vous à ceux qui en auront besoin.
-          </p>
-          <div className="pt-2 border-t border-[var(--border-subtle)]/60 flex flex-col sm:flex-row items-center justify-between gap-2">
+          <div className="flex flex-col sm:flex-row items-center justify-between gap-2">
             <span>
               SIMPLE VM · Open Source · Propulsé par v86 WebAssembly &amp;
               Debian 12
             </span>
             <span className="font-terminal">simple-vm.vercel.app</span>
           </div>
+          <p className="pt-2.5 border-t border-[var(--border-subtle)]/60 text-center sm:text-left text-[var(--text-secondary)] leading-relaxed">
+            Pensé rigoureusement et conçu par{" "}
+            <strong className="text-[var(--text-primary)] font-semibold">
+              Mouhamed FALL
+            </strong>
+            , jeune étudiant en deuxième année d&apos;informatique à
+            l&apos;École Supérieure Polytechnique de Dakar (ESP), en 2026, dans
+            une volonté première d&apos;aider les étudiants — partagez-le autour
+            de vous à ceux qui en auront besoin.
+          </p>
         </div>
       </footer>
     </div>
