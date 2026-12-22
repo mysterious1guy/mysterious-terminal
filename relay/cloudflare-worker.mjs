@@ -109,21 +109,26 @@ function makeCloseFrame(streamId, reason) {
 
 function safeWsSend(ws, frame) {
   try {
-    if (ws.readyState === WebSocket.OPEN) {
-      ws.send(frame);
-    }
+    ws.send(frame);
   } catch {
     // WebSocket fermé
   }
 }
 
-function handleWispSession(ws) {
+function handleWispSession(ws, ctx) {
   ws.accept();
   // Frame Wisp v1 obligatoire : annonce la fenêtre initiale sur stream 0
   safeWsSend(ws, makeContinueFrame(0, INITIAL_WINDOW));
 
   const streams = new Map();
   let wsClosed = false;
+  let resolveSessionDone;
+  const sessionDone = new Promise((resolve) => {
+    resolveSessionDone = resolve;
+  });
+  if (ctx && typeof ctx.waitUntil === "function") {
+    ctx.waitUntil(sessionDone);
+  }
 
   const closeStream = (streamId, reason, notifyClient = true) => {
     const entry = streams.get(streamId);
@@ -132,7 +137,7 @@ function handleWispSession(ws) {
     entry.closed = true;
     if (entry.writer) {
       try {
-        entry.writer.close().catch(() => {});
+        entry.writer.releaseLock();
       } catch {
         // Ignore
       }
@@ -150,163 +155,175 @@ function handleWispSession(ws) {
   };
 
   const closeAll = () => {
+    if (wsClosed) return;
     wsClosed = true;
     for (const id of Array.from(streams.keys())) {
       closeStream(id, CLOSE_NORMAL, false);
     }
+    resolveSessionDone();
   };
 
   ws.addEventListener("close", closeAll);
   ws.addEventListener("error", closeAll);
 
+  let msgChain = Promise.resolve();
   ws.addEventListener("message", (event) => {
-    if (wsClosed) return;
-    const raw =
-      event.data instanceof ArrayBuffer
-        ? new Uint8Array(event.data)
-        : ArrayBuffer.isView(event.data)
-          ? new Uint8Array(event.data.buffer, event.data.byteOffset, event.data.byteLength)
-          : null;
-    if (!raw || raw.byteLength < 5) return;
-
-    const view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
-    const packetType = view.getUint8(0);
-    const streamId = view.getUint32(1, true);
-
-    if (packetType === WISP_CONNECT) {
-      if (raw.byteLength < 9) {
-        safeWsSend(ws, makeCloseFrame(streamId, CLOSE_NETWORK_ERR));
-        return;
+    msgChain = msgChain.then(async () => {
+      if (wsClosed) return;
+      let raw = null;
+      if (event.data instanceof ArrayBuffer) {
+        raw = new Uint8Array(event.data);
+      } else if (ArrayBuffer.isView(event.data)) {
+        raw = new Uint8Array(
+          event.data.buffer,
+          event.data.byteOffset,
+          event.data.byteLength
+        );
+      } else if (event.data && typeof event.data.arrayBuffer === "function") {
+        raw = new Uint8Array(await event.data.arrayBuffer());
       }
-      if (streams.size >= MAX_STREAMS_PER_WS) {
-        safeWsSend(ws, makeCloseFrame(streamId, CLOSE_BLOCKED));
-        return;
-      }
+      if (!raw || raw.byteLength < 5) return;
 
-      const streamType = view.getUint8(5);
-      const port = view.getUint16(6, true);
-      const hostname = new TextDecoder().decode(raw.subarray(8)).trim();
+      const view = new DataView(raw.buffer, raw.byteOffset, raw.byteLength);
+      const packetType = view.getUint8(0);
+      const streamId = view.getUint32(1, true);
 
-      if (!isPortAllowed(port) || isBlockedHost(hostname)) {
-        safeWsSend(ws, makeCloseFrame(streamId, CLOSE_BLOCKED));
-        return;
-      }
-
-      // Support UDP:53 via DoH (repli si le client envoie du DNS UDP)
-      if (streamType === STREAM_UDP) {
-        if (port !== 53) {
+      if (packetType === WISP_CONNECT) {
+        if (raw.byteLength < 9) {
+          safeWsSend(ws, makeCloseFrame(streamId, CLOSE_NETWORK_ERR));
+          return;
+        }
+        if (streams.size >= MAX_STREAMS_PER_WS) {
           safeWsSend(ws, makeCloseFrame(streamId, CLOSE_BLOCKED));
           return;
         }
-        streams.set(streamId, {
-          type: STREAM_UDP,
-          closed: false,
-          rxCount: 0,
-        });
-        return;
-      }
 
-      if (streamType !== STREAM_TCP) {
-        safeWsSend(ws, makeCloseFrame(streamId, CLOSE_REFUSED));
-        return;
-      }
+        const streamType = view.getUint8(5);
+        const port = view.getUint16(6, true);
+        const hostname = new TextDecoder().decode(raw.subarray(8)).trim();
 
-      try {
-        const socket = connect(
-          { hostname, port },
-          { allowHalfOpen: true }
-        );
-        const writer = socket.writable.getWriter();
-        const entry = {
-          type: STREAM_TCP,
-          socket,
-          writer,
-          closed: false,
-          rxCount: 0,
-          writeChain: Promise.resolve(),
-        };
-        streams.set(streamId, entry);
+        if (!isPortAllowed(port) || isBlockedHost(hostname)) {
+          safeWsSend(ws, makeCloseFrame(streamId, CLOSE_BLOCKED));
+          return;
+        }
 
-        // Pompage ascendant TCP -> Wisp DATA
-        (async () => {
-          const reader = socket.readable.getReader();
-          try {
-            while (!wsClosed && !entry.closed) {
-              const { value, done } = await reader.read();
-              if (done) break;
-              if (value && value.byteLength > 0) {
-                for (let offset = 0; offset < value.byteLength; offset += MAX_WISP_CHUNK) {
-                  const slice = value.subarray(offset, Math.min(offset + MAX_WISP_CHUNK, value.byteLength));
-                  safeWsSend(ws, makeDataFrame(streamId, slice));
+        // Support UDP:53 via DoH (repli si le client envoie du DNS UDP)
+        if (streamType === STREAM_UDP) {
+          if (port !== 53) {
+            safeWsSend(ws, makeCloseFrame(streamId, CLOSE_BLOCKED));
+            return;
+          }
+          streams.set(streamId, {
+            type: STREAM_UDP,
+            closed: false,
+            rxCount: 0,
+          });
+          return;
+        }
+
+        if (streamType !== STREAM_TCP) {
+          safeWsSend(ws, makeCloseFrame(streamId, CLOSE_REFUSED));
+          return;
+        }
+
+        try {
+          const socket = connect({ hostname, port });
+          const writer = socket.writable.getWriter();
+          const entry = {
+            type: STREAM_TCP,
+            socket,
+            writer,
+            closed: false,
+            rxCount: 0,
+            writeChain: socket.opened.then(() => undefined),
+          };
+          streams.set(streamId, entry);
+
+          // Pompage ascendant TCP -> Wisp DATA (attend socket.opened)
+          const pump = (async () => {
+            const reader = socket.readable.getReader();
+            try {
+              await socket.opened;
+              while (!wsClosed && !entry.closed) {
+                const { value, done } = await reader.read();
+                if (done) break;
+                if (value && value.byteLength > 0) {
+                  for (let offset = 0; offset < value.byteLength; offset += MAX_WISP_CHUNK) {
+                    const slice = value.subarray(offset, Math.min(offset + MAX_WISP_CHUNK, value.byteLength));
+                    safeWsSend(ws, makeDataFrame(streamId, slice));
+                  }
                 }
               }
-            }
-            closeStream(streamId, CLOSE_NORMAL, true);
-          } catch {
-            closeStream(streamId, CLOSE_NETWORK_ERR, true);
-          } finally {
-            try {
-              reader.releaseLock();
+              closeStream(streamId, CLOSE_NORMAL, true);
             } catch {
-              // Ignore
+              closeStream(streamId, CLOSE_NETWORK_ERR, true);
+            } finally {
+              try {
+                reader.releaseLock();
+              } catch {
+                // Ignore
+              }
             }
+          })();
+          if (ctx && typeof ctx.waitUntil === "function") {
+            ctx.waitUntil(pump);
           }
-        })();
-      } catch {
-        safeWsSend(ws, makeCloseFrame(streamId, CLOSE_REFUSED));
-      }
-      return;
-    }
-
-    if (packetType === WISP_DATA) {
-      const entry = streams.get(streamId);
-      if (!entry || entry.closed) return;
-      const payload = raw.slice(5);
-
-      if (entry.type === STREAM_UDP) {
-        // Transfert DNS UDP vers Cloudflare DoH (1.1.1.1)
-        fetch("https://1.1.1.1/dns-query", {
-          method: "POST",
-          headers: {
-            "content-type": "application/dns-message",
-            accept: "application/dns-message",
-          },
-          body: payload,
-        })
-          .then((r) => (r.ok ? r.arrayBuffer() : null))
-          .then((buf) => {
-            if (buf && !wsClosed && !entry.closed) {
-              safeWsSend(ws, makeDataFrame(streamId, new Uint8Array(buf)));
-            }
-          })
-          .catch(() => {});
+        } catch {
+          safeWsSend(ws, makeCloseFrame(streamId, CLOSE_REFUSED));
+        }
         return;
       }
 
-      entry.rxCount += 1;
-      const shouldSendContinue = entry.rxCount % CONTINUE_STEP === 0;
-      entry.writeChain = entry.writeChain
-        .then(async () => {
-          if (entry.closed || wsClosed) return;
-          await entry.writer.write(payload);
-          if (shouldSendContinue && !entry.closed && !wsClosed) {
-            safeWsSend(ws, makeContinueFrame(streamId, INITIAL_WINDOW));
-          }
-        })
-        .catch(() => {
-          closeStream(streamId, CLOSE_NETWORK_ERR, true);
-        });
-      return;
-    }
+      if (packetType === WISP_DATA) {
+        const entry = streams.get(streamId);
+        if (!entry || entry.closed) return;
+        const payload = raw.slice(5);
 
-    if (packetType === WISP_CLOSE) {
-      closeStream(streamId, CLOSE_NORMAL, false);
-    }
+        if (entry.type === STREAM_UDP) {
+          // Transfert DNS UDP vers Cloudflare DoH (1.1.1.1)
+          fetch("https://1.1.1.1/dns-query", {
+            method: "POST",
+            headers: {
+              "content-type": "application/dns-message",
+              accept: "application/dns-message",
+            },
+            body: payload,
+          })
+            .then((r) => (r.ok ? r.arrayBuffer() : null))
+            .then((buf) => {
+              if (buf && !wsClosed && !entry.closed) {
+                safeWsSend(ws, makeDataFrame(streamId, new Uint8Array(buf)));
+              }
+            })
+            .catch(() => {});
+          return;
+        }
+
+        entry.rxCount += 1;
+        const shouldSendContinue = entry.rxCount % CONTINUE_STEP === 0;
+        entry.writeChain = entry.writeChain
+          .then(async () => {
+            if (entry.closed || wsClosed) return;
+            await entry.writer.write(payload);
+            if (shouldSendContinue && !entry.closed && !wsClosed) {
+              safeWsSend(ws, makeContinueFrame(streamId, INITIAL_WINDOW));
+            }
+          })
+          .catch(() => {
+            closeStream(streamId, CLOSE_NETWORK_ERR, true);
+          });
+        return;
+      }
+
+      if (packetType === WISP_CLOSE) {
+        closeStream(streamId, CLOSE_NORMAL, false);
+      }
+    });
   });
 }
 
 export default {
-  async fetch(request) {
+  async fetch(request, env, ctx) {
     const upgradeHeader = request.headers.get("Upgrade") || "";
     if (upgradeHeader.toLowerCase() === "websocket") {
       const origin = request.headers.get("Origin") || "";
@@ -315,7 +332,7 @@ export default {
       }
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair);
-      handleWispSession(server);
+      handleWispSession(server, ctx);
       return new Response(null, { status: 101, webSocket: client });
     }
 
