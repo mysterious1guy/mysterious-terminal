@@ -258,11 +258,17 @@ export function DebianTerminalView({
       className="relative flex-1 w-full h-full min-h-0 overflow-hidden"
       style={{ backgroundColor: terminalBg }}
     >
-      {/* Conteneur xterm.js plein écran */}
+      {/* Conteneur xterm.js plein écran (inactif tant que le prompt utilisateur n'est pas prêt) */}
       <div
         ref={containerRef}
-        onClick={() => terminalRef.current?.focus()}
-        className="w-full h-full p-2 sm:p-3"
+        onClick={() => {
+          if (status === "ready") {
+            terminalRef.current?.focus();
+          }
+        }}
+        className={`w-full h-full p-2 sm:p-3 ${
+          status === "ready" ? "" : "pointer-events-none select-none"
+        }`}
         aria-label="Terminal Linux Debian 12"
       />
 

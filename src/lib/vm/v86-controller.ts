@@ -440,7 +440,10 @@ export class V86DebianController {
     }
 
     if (this.phase === "running-provision-script") {
-      if (this.hiddenStreamBuffer.includes(PROVISION_OK_MARKER)) {
+      const provisionDoneRegex = new RegExp(
+        `(?:^|\\r?\\n)${PROVISION_OK_MARKER}(?:\\r?\\n|$)`
+      );
+      if (provisionDoneRegex.test(this.hiddenStreamBuffer)) {
         this.transitionToUserShell();
       }
       return;
@@ -455,14 +458,12 @@ export class V86DebianController {
         /[.*+?^${}()|[\]\\]/g,
         "\\$&"
       );
+      // Attend strictement le vrai prompt `utilisateur@machine:...$` avant de lever l'écran de chargement
       const userPromptRegex = new RegExp(
-        `${escapedUser}@${escapedHost}[^\\n]*\\$\\s*$`
+        `(?:^|\\r?\\n)${escapedUser}@${escapedHost}[^\\n]*\\$\\s*$`
       );
 
-      if (
-        userPromptRegex.test(cleanTail) ||
-        /(?:^|\n)[^\n]+\$\s*$/.test(cleanTail)
-      ) {
+      if (userPromptRegex.test(cleanTail)) {
         this.revealTerminal();
       }
     }
@@ -489,12 +490,12 @@ export class V86DebianController {
     );
     this.emulator.serial0_send(cmd);
 
-    // Garde-fou au cas où le script mettrait plus de temps sur un CPU lent
+    // Garde-fou large pour laisser useradd/chpasswd/PAM terminer via HTTP Range
     this.provisionTimeout = setTimeout(() => {
       if (!this.destroyed && this.phase === "running-provision-script") {
         this.transitionToUserShell();
       }
-    }, 25_000);
+    }, 90_000);
   }
 
   private transitionToUserShell(): void {
@@ -517,12 +518,12 @@ export class V86DebianController {
     );
     this.emulator.serial0_send(switchCmd);
 
-    // Fallback propre si le prompt personnalisé a un format différent
+    // Fallback large pour laisser `exec su - <user>` afficher le vrai prompt utilisateur
     this.revealTimeout = setTimeout(() => {
       if (!this.destroyed && this.phase === "switching-to-user") {
         this.revealTerminal();
       }
-    }, 6_000);
+    }, 45_000);
   }
 
   private revealTerminal(): void {
