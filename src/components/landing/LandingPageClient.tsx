@@ -77,30 +77,11 @@ export function LandingPageClient() {
     if (prefs.username) setUsername(prefs.username);
     if (prefs.hostname) setHostname(prefs.hostname);
 
-    const stayOnHome =
-      typeof window !== "undefined" &&
-      new URLSearchParams(window.location.search).get("home") === "1";
-
     let active = true;
     void opfsStorage
       .getSavedSessionMetadata()
       .then((meta) => {
-        if (!active) return;
-        setSavedSession(meta);
-        // Accès direct automatique pour un utilisateur qui a déjà sa machine sauvegardée dans OPFS
-        // (sauf s'il a volontairement cliqué sur "← Accueil" via ?home=1)
-        if (meta && meta.version >= 3 && !stayOnHome) {
-          saveLaunchIntent({
-            credentials: {
-              username: meta.username,
-              hostname: meta.hostname,
-              userPassword: "debian",
-              rootPassword: "root",
-            },
-            resumeSavedSession: true,
-          });
-          router.replace("/terminal");
-        }
+        if (active) setSavedSession(meta);
       })
       .finally(() => {
         if (active) setCheckingSession(false);
@@ -109,7 +90,7 @@ export function LandingPageClient() {
     return () => {
       active = false;
     };
-  }, [router]);
+  }, []);
 
   const handleLaunchFresh = (event: React.FormEvent) => {
     event.preventDefault();

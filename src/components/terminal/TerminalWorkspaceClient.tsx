@@ -637,7 +637,7 @@ export default function TerminalWorkspaceClient() {
       }
     } finally {
       isReturningHomeRef.current = false;
-      router.push("/?home=1");
+      router.push("/");
     }
   }, [handleSaveSession, router, status]);
 
