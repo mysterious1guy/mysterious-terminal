@@ -1,0 +1,69 @@
+name: Build & Publish Debian 12 i386 Image
+
+on:
+  workflow_dispatch:
+    inputs:
+      image_size_mb:
+        description: "Taille de l'image disque Debian 12 (en Mo)"
+        required: false
+        default: "1024"
+      release_tag:
+        description: "Tag de la GitHub Release pour les assets Debian"
+        required: false
+        default: "debian12-assets"
+
+permissions:
+  contents: write
+
+jobs:
+  build-debian-image:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies (debootstrap, parted, grub-pc-bin)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            debootstrap \
+            debian-archive-keyring \
+            e2fsprogs \
+            grub-pc-bin \
+            grub2-common \
+            parted \
+            util-linux \
+            ca-certificates
+
+      - name: Build Debian 12 (Bookworm) i386 image for v86
+        run: |
+          sudo IMAGE_SIZE_MB="${{ github.event.inputs.image_size_mb || '1024' }}" \
+            OUTPUT_DIR="./debian-build" \
+            bash ./scripts/build-debian-image.sh
+
+      - name: Compute checksum & size metadata
+        id: meta
+        run: |
+          IMG="./debian-build/debian12-bookworm-i386.img"
+          SIZE="$(stat -c %s "$IMG")"
+          SHA="$(sha256sum "$IMG" | awk '{print $1}')"
+          echo "size=$SIZE" >> "$GITHUB_OUTPUT"
+          echo "sha256=$SHA" >> "$GITHUB_OUTPUT"
+          cat <<EOF > ./debian-build/debian12-bookworm-i386.sha256.txt
+          $SHA  debian12-bookworm-i386.img
+          SIZE_BYTES=$SIZE
+          EOF
+
+      - name: Publish image to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.inputs.release_tag || 'debian12-assets' }}
+        run: |
+          gh release view "$TAG" >/dev/null 2>&1 || \
+            gh release create "$TAG" \
+              --title "Debian 12 (Bookworm) i386 Assets for v86" \
+              --notes "Auto-built Debian 12 i386 raw image for Mysterious Terminal.\n\n- Size: \`${{ steps.meta.outputs.size }}\` bytes\n- SHA-256: \`${{ steps.meta.outputs.sha256 }}\`"
+          gh release upload "$TAG" \
+            ./debian-build/debian12-bookworm-i386.img \
+            ./debian-build/debian12-bookworm-i386.sha256.txt \
+            --clobber
