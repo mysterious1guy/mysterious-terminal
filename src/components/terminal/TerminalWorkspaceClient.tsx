@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import Link from "next/link";
+import { useRouter } from "next/navigation";
 import {
   ArrowLeft,
   CheckCircle2,
@@ -60,7 +60,8 @@ import {
   DockTerminalIcon,
 } from "@/components/desktop/DesktopIcons";
 
-const AUTO_SAVE_INTERVAL_MS = 180_000; // Sauvegarde automatique toutes les 3 minutes
+const AUTO_SAVE_INTERVAL_MS = 60_000; // Sauvegarde automatique toutes les 60 secondes
+const INITIAL_AUTO_SAVE_DELAY_MS = 4_000; // 1ʳᵉ sauvegarde auto rapide 4s après le démarrage
 
 function formatClockTime(iso: string): string {
   try {
@@ -74,6 +75,7 @@ function formatClockTime(iso: string): string {
 }
 
 export default function TerminalWorkspaceClient() {
+  const router = useRouter();
   const runtimeConfig = useMemo(() => getVMRuntimeConfig(), []);
   const initialIntent = useMemo(() => loadLaunchIntent(), []);
   const { theme, keepDebianClassicBg } = useTheme();
@@ -91,6 +93,9 @@ export default function TerminalWorkspaceClient() {
   const cachedInitStateRef = useRef<{ url: string; buffer: ArrayBuffer } | null>(
     null
   );
+  const cleanBootStateRef = useRef<ArrayBuffer | null>(null);
+  const didInitialAutoSaveRef = useRef(false);
+  const isReturningHomeRef = useRef(false);
   const importInputRef = useRef<HTMLInputElement | null>(null);
 
   const [credentials, setCredentials] = useState(initialIntent.credentials);
@@ -561,6 +566,9 @@ export default function TerminalWorkspaceClient() {
       setIsSavingSession(true);
       try {
         const stateBuffer = await controllerRef.current.saveState();
+        if (!cleanBootStateRef.current && !bootMediaRef.current?.isSavedUserSession) {
+          cleanBootStateRef.current = stateBuffer;
+        }
         const meta = await opfsStorage.saveUserSession(stateBuffer, {
           username: credentials.username,
           hostname: credentials.hostname,
@@ -590,14 +598,43 @@ export default function TerminalWorkspaceClient() {
     ]
   );
 
-  // Sauvegarde automatique périodique tant que la VM Debian tourne
+  // 1ʳᵉ sauvegarde automatique rapide (4s après boot) + sauvegarde périodique (60s)
   useEffect(() => {
-    if (status !== "ready") return;
-    const timer = window.setInterval(() => {
+    if (status !== "ready") {
+      didInitialAutoSaveRef.current = false;
+      return;
+    }
+
+    let initialTimer: number | null = null;
+    if (!didInitialAutoSaveRef.current) {
+      didInitialAutoSaveRef.current = true;
+      initialTimer = window.setTimeout(() => {
+        void handleSaveSession(true);
+      }, INITIAL_AUTO_SAVE_DELAY_MS);
+    }
+
+    const intervalTimer = window.setInterval(() => {
       void handleSaveSession(true);
     }, AUTO_SAVE_INTERVAL_MS);
-    return () => window.clearInterval(timer);
+
+    return () => {
+      if (initialTimer) window.clearTimeout(initialTimer);
+      window.clearInterval(intervalTimer);
+    };
   }, [handleSaveSession, status]);
+
+  const handleReturnHome = useCallback(async () => {
+    if (isReturningHomeRef.current) return;
+    isReturningHomeRef.current = true;
+    try {
+      if (controllerRef.current && status === "ready") {
+        await handleSaveSession(true);
+      }
+    } finally {
+      isReturningHomeRef.current = false;
+      router.push("/");
+    }
+  }, [handleSaveSession, router, status]);
 
   const handleExportSession = useCallback(async () => {
     if (!controllerRef.current || status !== "ready") return;
@@ -892,6 +929,23 @@ export default function TerminalWorkspaceClient() {
   );
 
   const handleRestart = useCallback(() => {
+    // Redémarrage quasi instantané (~1-2s) si un snapshot post-initialisation propre est déjà en RAM
+    if (controllerRef.current && status === "ready" && cleanBootStateRef.current) {
+      terminalHandleRef.current?.reset();
+      void controllerRef.current
+        .restoreState(cleanBootStateRef.current)
+        .then(() => {
+          setTerminalWin((prev) => ({ ...prev, open: true, minimized: false }));
+          setFocusedApp("terminal");
+          flashFeedback("Machine Debian redémarrée à neuf");
+          window.setTimeout(() => {
+            terminalHandleRef.current?.fit();
+            terminalHandleRef.current?.focus();
+          }, 120);
+        });
+      return;
+    }
+
     const effectiveImageUrl =
       initialIntent.customImageUrl || runtimeConfig.debianImageUrl;
     const effectiveStateUrl =
@@ -917,6 +971,7 @@ export default function TerminalWorkspaceClient() {
       void startVM(bootMediaRef.current);
     }
   }, [
+    flashFeedback,
     hydrateFromOpfsAndBoot,
     initialIntent.customImageUrl,
     initialIntent.customStateUrl,
@@ -965,14 +1020,19 @@ export default function TerminalWorkspaceClient() {
       {/* Barre supérieure compacte du terminal */}
       <header className="h-12 shrink-0 px-3 sm:px-4 border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)] flex items-center justify-between gap-2">
         <div className="flex items-center gap-2.5 min-w-0">
-          <Link
-            href="/"
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
-            title="Retour à l'accueil"
+          <button
+            type="button"
+            onClick={() => void handleReturnHome()}
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+            title="Sauvegarder automatiquement et revenir à l'accueil"
           >
-            <ArrowLeft className="w-4 h-4" />
+            {isSavingSession && isReturningHomeRef.current ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <ArrowLeft className="w-4 h-4" />
+            )}
             <span className="hidden sm:inline">Accueil</span>
-          </Link>
+          </button>
         </div>
 
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
