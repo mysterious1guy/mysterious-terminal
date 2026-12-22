@@ -231,12 +231,14 @@ export function LandingPageClient() {
 
             <p className="text-base sm:text-lg text-[var(--text-secondary)] leading-relaxed">
               Oubliez les installations lourdes de VirtualBox : ouvrez un{" "}
-              <strong>véritable environnement Linux Debian</strong> directement
-              dans votre navigateur. Exécutez vos commandes Linux, écrivez vos{" "}
-              <strong>scripts Bash</strong>, naviguez dans un gestionnaire de
-              fichiers synchronisé en temps réel, testez <code>sudo</code> et
-              vos permissions, et retrouvez votre machine hors-ligne grâce à
-              OPFS.
+              <strong>véritable système Linux Debian complet</strong>{" "}
+              directement dans votre navigateur. Commandes Linux,{" "}
+              <strong>scripts Bash</strong>, compilation{" "}
+              <strong>C / Python</strong>, administration système (
+              <code>sudo</code>, <code>apt</code>, permissions), réseau &amp;{" "}
+              <strong>SSH</strong>, gestionnaire de fichiers synchronisé en
+              temps réel et sauvegarde hors-ligne OPFS — tout Linux, à portée de
+              clic.
             </p>
 
             {/* Aperçu visuel réaliste du prompt Debian */}
@@ -256,11 +258,11 @@ export function LandingPageClient() {
                 <span className="text-[#8ae234] font-bold">
                   mouhamed@AnUnKnow
                 </span>
-                :<span className="text-[#729fcf] font-bold">~</span>$ mkdir
-                tp-linux &amp;&amp; chmod +x script.sh &amp;&amp; ./script.sh
+                :<span className="text-[#729fcf] font-bold">~</span>$ chmod +x
+                deploy.sh &amp;&amp; ./deploy.sh &amp;&amp; gcc main.c -o app
               </p>
               <p className="text-neutral-300">
-                Bienvenue sur SIMPLE VM — 100% Debian Linux !{" "}
+                Bienvenue sur SIMPLE VM — Tout l&apos;univers Debian Linux !{" "}
                 <span className="inline-block w-2 h-3.5 bg-neutral-200 align-middle animate-pulse" />
               </p>
             </div>
@@ -269,26 +271,27 @@ export function LandingPageClient() {
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
               <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-secondary)] p-4">
                 <Cpu className="w-5 h-5 text-[var(--accent-primary)] mb-2" />
-                <h2 className="text-sm font-bold">Vrai noyau x86</h2>
+                <h2 className="text-sm font-bold">Tout Linux Debian</h2>
                 <p className="text-xs text-[var(--text-muted)] mt-1">
-                  <code>chmod</code>, <code>sudo</code>, <code>nano</code>,{" "}
-                  <code>/etc/passwd</code> : comportement 100% Debian.
+                  Scripts <code>Bash</code>, <code>gcc</code>,{" "}
+                  <code>python3</code>, <code>sudo</code>, <code>nano</code> et
+                  gestionnaire de fichiers synchronisé.
                 </p>
               </div>
               <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-secondary)] p-4">
                 <HardDrive className="w-5 h-5 text-[var(--accent-primary)] mb-2" />
-                <h2 className="text-sm font-bold">100% Hors-ligne</h2>
+                <h2 className="text-sm font-bold">100% Hors-ligne &amp; PWA</h2>
                 <p className="text-xs text-[var(--text-muted)] mt-1">
-                  Cache OPFS persistant + PWA installable utilisable en mode
-                  avion.
+                  Cache OPFS persistant + application installable et épinglable
+                  sur PC et téléphone.
                 </p>
               </div>
               <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-secondary)] p-4">
                 <Wifi className="w-5 h-5 text-[var(--accent-primary)] mb-2" />
-                <h2 className="text-sm font-bold">Relais Réseau</h2>
+                <h2 className="text-sm font-bold">Paquets &amp; Réseau</h2>
                 <p className="text-xs text-[var(--text-muted)] mt-1">
-                  Accès Internet natif (<code>apt</code>, <code>curl</code>,{" "}
-                  <code>git</code>) via WebSocket stateless.
+                  Accès réseau natif (<code>apt</code>, <code>ssh</code>,{" "}
+                  <code>curl</code>, <code>git</code>) via relais WebSocket.
                 </p>
               </div>
             </div>
