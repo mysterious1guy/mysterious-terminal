@@ -3,6 +3,8 @@ import type { TerminalGeometry, UserCredentials } from "@/types/vm";
 export const PROVISION_OK_MARKER = "__MT_PROVISION_OK__";
 export const CONTROL_OK_MARKER = "__MT_CTL_OK__";
 export const CONTROL_ERR_MARKER = "__MT_CTL_ERR__";
+export const CONTROL_RES_PREFIX = "__MT_RES__:";
+export const CONTROL_RES_SUFFIX = ":__MT_END__";
 export const PROBE_READY_MARKER = "__MT_SHELL_READY__";
 
 /**
@@ -79,7 +81,17 @@ printf '%s:%s\\n%s:%s\\n' "root" "$MT_ROOT_PASS" "$MT_USER" "$MT_USER_PASS" | ch
 # 4. Fidélité visuelle Debian 12 classique (prompt vert/bleu + TERM=xterm-256color)
 USER_HOME=$(getent passwd "$MT_USER" | cut -d: -f6)
 [ -n "$USER_HOME" ] || USER_HOME="/home/$MT_USER"
-mkdir -p "$USER_HOME"
+mkdir -p \
+  "$USER_HOME" \
+  "$USER_HOME/Bureau" \
+  "$USER_HOME/Documents" \
+  "$USER_HOME/Images" \
+  "$USER_HOME/Modèles" \
+  "$USER_HOME/Musique" \
+  "$USER_HOME/Public" \
+  "$USER_HOME/Téléchargements" \
+  "$USER_HOME/Vidéos" \
+  "$USER_HOME/.local/share/Trash/files"
 if [ ! -f "$USER_HOME/.bashrc" ] && [ -f /etc/skel/.bashrc ]; then
   cp /etc/skel/.bashrc "$USER_HOME/.bashrc"
 fi
@@ -106,7 +118,7 @@ export TERM=xterm-256color
 EOF_PROF
 chmod 0644 /etc/profile.d/99-mysterious-tty.sh
 
-# 5. Agent de contrôle hors-bande sur /dev/ttyS1 (mises à jour à chaud depuis Paramètres)
+# 5. Agent de contrôle hors-bande sur /dev/ttyS1 (mises à jour à chaud + RPC Fichiers)
 if [ -c /dev/ttyS1 ]; then
   cat <<'EOF_AGENT' > /run/mt-agent.sh
 #!/bin/sh
@@ -121,13 +133,19 @@ while IFS= read -r line; do
         printf '${CONTROL_ERR_MARKER}\\n' > /dev/ttyS1
       fi
       ;;
+    MTQRY:*)
+      rest="\${line#MTQRY:}"
+      qid="\${rest%%:*}"
+      payload="\${rest#*:}"
+      out=$(printf '%s' "$payload" | base64 -d | sh 2>/dev/null | base64 | tr -d '\\n\\r')
+      printf '${CONTROL_RES_PREFIX}%s:%s${CONTROL_RES_SUFFIX}\\n' "$qid" "$out" > /dev/ttyS1
+      ;;
   esac
 done < /dev/ttyS1
 EOF_AGENT
   chmod 0700 /run/mt-agent.sh
-  if ! pgrep -f "/run/mt-agent.sh" >/dev/null 2>&1; then
-    nohup /run/mt-agent.sh >/dev/null 2>&1 &
-  fi
+  pkill -f "/run/mt-agent.sh" >/dev/null 2>&1 || true
+  nohup /run/mt-agent.sh >/dev/null 2>&1 &
 fi
 
 # 6. Réseau non-bloquant (si interface virtio/ne2k présente)
@@ -264,4 +282,153 @@ export function buildHotResizeScript(geometry: TerminalGeometry): string {
   const cols = Math.max(40, Math.min(300, Math.round(geometry.cols || 100)));
   const rows = Math.max(12, Math.min(120, Math.round(geometry.rows || 30)));
   return `stty -F /dev/ttyS0 rows ${rows} cols ${cols} 2>/dev/null || true\n`;
+}
+
+/**
+ * Construit un paquet requête/réponse (`MTQRY:<id>:<base64>\n`) pour /dev/ttyS1.
+ */
+export function buildControlQueryPacket(
+  queryId: string,
+  shellScript: string
+): string {
+  return `MTQRY:${queryId}:${encodeUtf8ToBase64(shellScript)}\n`;
+}
+
+/**
+ * Liste les entrées d'un répertoire Debian au format TSV sûr (type\tsize\tmtime\tperms\tname).
+ */
+export function buildListDirScript(
+  dirPath: string,
+  includeHidden = false
+): string {
+  const safeDir = posixSingleQuote(dirPath);
+  const lsFlag = includeHidden ? "-A" : "";
+  return `TARGET=${safeDir}
+if [ ! -d "$TARGET" ]; then exit 0; fi
+cd "$TARGET" 2>/dev/null || exit 0
+for name in $(ls -1 ${lsFlag} 2>/dev/null | sed 's/ /__MT_SP__/g'); do
+  real=$(printf '%s' "$name" | sed 's/__MT_SP__/ /g')
+  [ "$real" = "." ] || [ "$real" = ".." ] && continue
+  if [ -L "$real" ]; then
+    if [ -d "$real" ]; then ftype="dir"; else ftype="symlink"; fi
+  elif [ -d "$real" ]; then
+    ftype="dir"
+  else
+    ftype="file"
+  fi
+  meta=$(stat -c '%s\t%Y\t%A' "$real" 2>/dev/null || printf '0\t0\t----------')
+  printf '%s\t%s\t%s\n' "$ftype" "$meta" "$real"
+done
+`;
+}
+
+/**
+ * Liste proprement les entrées même avec espaces/accents en utilisant `find -maxdepth 1`.
+ */
+export function buildSafeListDirScript(
+  dirPath: string,
+  includeHidden = false
+): string {
+  const safeDir = posixSingleQuote(dirPath);
+  const hiddenFilter = includeHidden ? "" : "case \"$base\" in .*) continue ;; esac";
+  return `TARGET=${safeDir}
+if [ ! -d "$TARGET" ]; then exit 0; fi
+find "$TARGET" -mindepth 1 -maxdepth 1 -print 2>/dev/null | while IFS= read -r full; do
+  base=$(basename "$full")
+  ${hiddenFilter}
+  if [ -L "$full" ]; then
+    if [ -d "$full" ]; then ftype="dir"; else ftype="symlink"; fi
+  elif [ -d "$full" ]; then
+    ftype="dir"
+  else
+    ftype="file"
+  fi
+  meta=$(stat -c '%s\t%Y\t%A' "$full" 2>/dev/null || printf '0\t0\t----------')
+  printf '%s\t%s\t%s\n' "$ftype" "$meta" "$base"
+done
+`;
+}
+
+export function buildReadFileScript(filePath: string, maxBytes = 131072): string {
+  const safePath = posixSingleQuote(filePath);
+  return `head -c ${maxBytes} ${safePath} 2>/dev/null || true\n`;
+}
+
+export function buildWriteFileScript(
+  filePath: string,
+  content: string,
+  ownerUser: string
+): string {
+  const safePath = posixSingleQuote(filePath);
+  const safeOwner = posixSingleQuote(ownerUser.trim());
+  const b64 = encodeUtf8ToBase64(content);
+  return `set -e
+printf '%s' ${posixSingleQuote(b64)} | base64 -d > ${safePath}
+chown ${safeOwner}:${safeOwner} ${safePath} 2>/dev/null || true
+`;
+}
+
+export function buildMkdirScript(dirPath: string, ownerUser: string): string {
+  const safePath = posixSingleQuote(dirPath);
+  const safeOwner = posixSingleQuote(ownerUser.trim());
+  return `set -e
+mkdir -p ${safePath}
+chown ${safeOwner}:${safeOwner} ${safePath} 2>/dev/null || true
+`;
+}
+
+export function buildTouchFileScript(
+  filePath: string,
+  ownerUser: string
+): string {
+  const safePath = posixSingleQuote(filePath);
+  const safeOwner = posixSingleQuote(ownerUser.trim());
+  return `set -e
+touch ${safePath}
+chown ${safeOwner}:${safeOwner} ${safePath} 2>/dev/null || true
+`;
+}
+
+export function buildRenamePathScript(
+  oldPath: string,
+  newPath: string
+): string {
+  return `set -e
+mv -- ${posixSingleQuote(oldPath)} ${posixSingleQuote(newPath)}
+`;
+}
+
+export function buildDeletePathScript(
+  targetPath: string,
+  trashDir: string,
+  permanent: boolean
+): string {
+  const safeTarget = posixSingleQuote(targetPath);
+  if (permanent) {
+    return `set -e
+rm -rf -- ${safeTarget}
+`;
+  }
+  const safeTrash = posixSingleQuote(trashDir);
+  return `set -e
+mkdir -p ${safeTrash}
+base=$(basename -- ${safeTarget})
+dest=${safeTrash}/"$base"
+if [ -e "$dest" ]; then
+  dest=${safeTrash}/"$base.$(date +%s)"
+fi
+mv -- ${safeTarget} "$dest"
+`;
+}
+
+/**
+ * Lit le répertoire courant réel du shell bash actif de l'utilisateur sur ttyS0.
+ */
+export function buildGetTerminalCwdScript(username: string): string {
+  const safeUser = posixSingleQuote(username.trim());
+  return `PID=$(ps -t ttyS0 -o pid=,comm=,user= 2>/dev/null | awk -v u=${safeUser} '$2=="bash" && $3==u {p=$1} END {print p}')
+if [ -n "$PID" ] && [ -L "/proc/$PID/cwd" ]; then
+  readlink -f "/proc/$PID/cwd" 2>/dev/null || true
+fi
+`;
 }

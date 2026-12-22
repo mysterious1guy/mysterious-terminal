@@ -2,6 +2,7 @@ import type { V86 as V86Instance, V86Options } from "v86";
 import { V86_LOCAL_ASSETS } from "@/lib/config";
 import type {
   AssetDownloadProgress,
+  DebianFsEntry,
   HotUpdateResult,
   NetworkRelayType,
   TerminalGeometry,
@@ -13,16 +14,27 @@ import type {
 import {
   CONTROL_ERR_MARKER,
   CONTROL_OK_MARKER,
+  CONTROL_RES_PREFIX,
+  CONTROL_RES_SUFFIX,
   PROBE_READY_MARKER,
   PROVISION_OK_MARKER,
   buildControlChannelPacket,
+  buildControlQueryPacket,
+  buildDeletePathScript,
+  buildGetTerminalCwdScript,
   buildHotHostnameScript,
   buildHotPasswordScript,
   buildHotResizeScript,
   buildHotUsernameCleanupScript,
   buildHotUsernamePrepareScript,
   buildInitialProvisioningCommand,
+  buildMkdirScript,
+  buildReadFileScript,
+  buildRenamePathScript,
+  buildSafeListDirScript,
   buildSwitchToUserCommand,
+  buildTouchFileScript,
+  buildWriteFileScript,
   posixSingleQuote,
 } from "./debian-provisioner";
 import { loadV86Constructor } from "./load-v86";
@@ -81,6 +93,15 @@ export class V86DebianController {
     resolve: (ok: boolean) => void;
     timer: ReturnType<typeof setTimeout>;
   }> = [];
+  private queryPendingResolvers = new Map<
+    string,
+    {
+      resolve: (output: string | null) => void;
+      timer: ReturnType<typeof setTimeout>;
+    }
+  >();
+  private querySeq = 0;
+  private controlQueue: Promise<unknown> = Promise.resolve();
 
   // Garde-fous de séquence boot
   private loginSentCount = 0;
@@ -544,16 +565,63 @@ export class V86DebianController {
     }, 120);
   }
 
+  private decodeBase64Utf8(b64: string): string {
+    const clean = b64.replace(/[^A-Za-z0-9+/=]/g, "");
+    if (!clean) return "";
+    try {
+      const binary = atob(clean);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i += 1) {
+        bytes[i] = binary.charCodeAt(i);
+      }
+      return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+    } catch {
+      return "";
+    }
+  }
+
   private handleSerial1Byte(byte: number): void {
     const text = this.serial1Decoder.decode(new Uint8Array([byte & 0xff]), {
       stream: true,
     });
     if (!text) return;
     this.serial1Buffer += text;
-    if (this.serial1Buffer.length > 4096) {
-      this.serial1Buffer = this.serial1Buffer.slice(-2048);
+    if (this.serial1Buffer.length > 524_288) {
+      this.serial1Buffer = this.serial1Buffer.slice(-262_144);
     }
 
+    // 1. Vérifie d'abord les réponses de requêtes `MTQRY` (`__MT_RES__:<qid>:<b64>:__MT_END__`)
+    while (true) {
+      const prefixIdx = this.serial1Buffer.indexOf(CONTROL_RES_PREFIX);
+      if (prefixIdx === -1) break;
+      const suffixIdx = this.serial1Buffer.indexOf(
+        CONTROL_RES_SUFFIX,
+        prefixIdx + CONTROL_RES_PREFIX.length
+      );
+      if (suffixIdx === -1) break;
+
+      const body = this.serial1Buffer.slice(
+        prefixIdx + CONTROL_RES_PREFIX.length,
+        suffixIdx
+      );
+      this.serial1Buffer =
+        this.serial1Buffer.slice(0, prefixIdx) +
+        this.serial1Buffer.slice(suffixIdx + CONTROL_RES_SUFFIX.length);
+
+      const sepIdx = body.indexOf(":");
+      if (sepIdx !== -1) {
+        const qid = body.slice(0, sepIdx);
+        const b64 = body.slice(sepIdx + 1);
+        const pending = this.queryPendingResolvers.get(qid);
+        if (pending) {
+          this.queryPendingResolvers.delete(qid);
+          clearTimeout(pending.timer);
+          pending.resolve(this.decodeBase64Utf8(b64));
+        }
+      }
+    }
+
+    // 2. Vérifie ensuite les acquittements `MTCMD` (`__MT_CTL_OK__` / `__MT_CTL_ERR__`)
     const okIdx = this.serial1Buffer.indexOf(CONTROL_OK_MARKER);
     const errIdx = this.serial1Buffer.indexOf(CONTROL_ERR_MARKER);
     if (okIdx === -1 && errIdx === -1) return;
@@ -580,6 +648,15 @@ export class V86DebianController {
     this.emulator.serial0_send(data);
   }
 
+  private enqueueControlTask<T>(task: () => Promise<T>): Promise<T> {
+    const next = this.controlQueue.then(task, task);
+    this.controlQueue = next.then(
+      () => undefined,
+      () => undefined
+    );
+    return next;
+  }
+
   /**
    * Envoie une commande root silencieuse via le canal hors-bande /dev/ttyS1.
    */
@@ -587,33 +664,184 @@ export class V86DebianController {
     shellScript: string,
     timeoutMs = 8000
   ): Promise<boolean> {
-    if (!this.emulator || this.destroyed) {
-      return Promise.resolve(false);
-    }
-    const packet = buildControlChannelPacket(shellScript);
-    const bytes = new TextEncoder().encode(packet);
-
-    return new Promise<boolean>((resolve) => {
-      const timer = setTimeout(() => {
-        const idx = this.controlPendingResolvers.findIndex(
-          (entry) => entry.resolve === resolve
-        );
-        if (idx !== -1) this.controlPendingResolvers.splice(idx, 1);
-        resolve(false);
-      }, timeoutMs);
-
-      this.controlPendingResolvers.push({ resolve, timer });
-      try {
-        this.emulator?.serial_send_bytes(1, bytes);
-      } catch {
-        clearTimeout(timer);
-        const idx = this.controlPendingResolvers.findIndex(
-          (entry) => entry.resolve === resolve
-        );
-        if (idx !== -1) this.controlPendingResolvers.splice(idx, 1);
-        resolve(false);
+    return this.enqueueControlTask(() => {
+      if (!this.emulator || this.destroyed) {
+        return Promise.resolve(false);
       }
+      const packet = buildControlChannelPacket(shellScript);
+      const bytes = new TextEncoder().encode(packet);
+
+      return new Promise<boolean>((resolve) => {
+        const timer = setTimeout(() => {
+          const idx = this.controlPendingResolvers.findIndex(
+            (entry) => entry.resolve === resolve
+          );
+          if (idx !== -1) this.controlPendingResolvers.splice(idx, 1);
+          resolve(false);
+        }, timeoutMs);
+
+        this.controlPendingResolvers.push({ resolve, timer });
+        try {
+          this.emulator?.serial_send_bytes(1, bytes);
+        } catch {
+          clearTimeout(timer);
+          const idx = this.controlPendingResolvers.findIndex(
+            (entry) => entry.resolve === resolve
+          );
+          if (idx !== -1) this.controlPendingResolvers.splice(idx, 1);
+          resolve(false);
+        }
+      });
     });
+  }
+
+  /**
+   * Exécute une requête silencieuse sur /dev/ttyS1 et renvoie son stdout UTF-8.
+   */
+  private runControlQuery(
+    shellScript: string,
+    timeoutMs = 10_000
+  ): Promise<string | null> {
+    return this.enqueueControlTask(() => {
+      if (!this.emulator || this.destroyed || this.phase !== "revealed") {
+        return Promise.resolve(null);
+      }
+      this.querySeq += 1;
+      const qid = `q${this.querySeq}`;
+      const packet = buildControlQueryPacket(qid, shellScript);
+      const bytes = new TextEncoder().encode(packet);
+
+      return new Promise<string | null>((resolve) => {
+        const timer = setTimeout(() => {
+          this.queryPendingResolvers.delete(qid);
+          resolve(null);
+        }, timeoutMs);
+
+        this.queryPendingResolvers.set(qid, { resolve, timer });
+        try {
+          this.emulator?.serial_send_bytes(1, bytes);
+        } catch {
+          clearTimeout(timer);
+          this.queryPendingResolvers.delete(qid);
+          resolve(null);
+        }
+      });
+    });
+  }
+
+  /**
+   * Liste les fichiers et dossiers réels d'un chemin Debian 12.
+   */
+  public async listDirectory(
+    dirPath: string,
+    includeHidden = false
+  ): Promise<DebianFsEntry[]> {
+    const raw = await this.runControlQuery(
+      buildSafeListDirScript(dirPath, includeHidden),
+      12_000
+    );
+    if (!raw) return [];
+
+    const normalizedBase =
+      dirPath === "/" ? "" : dirPath.replace(/\/+$/, "");
+    const entries: DebianFsEntry[] = [];
+
+    for (const line of raw.split(/\r?\n/)) {
+      if (!line) continue;
+      const parts = line.split("\t");
+      if (parts.length < 5) continue;
+      const [rawType, rawSize, rawMtime, permissions, ...nameParts] = parts;
+      const name = nameParts.join("\t");
+      if (!name || name === "." || name === "..") continue;
+
+      const type: DebianFsEntry["type"] =
+        rawType === "dir"
+          ? "dir"
+          : rawType === "symlink"
+            ? "symlink"
+            : "file";
+      const sizeBytes = Number.parseInt(rawSize, 10);
+      const mtimeEpoch = Number.parseInt(rawMtime, 10);
+
+      entries.push({
+        name,
+        path: `${normalizedBase}/${name}`,
+        type,
+        sizeBytes: Number.isFinite(sizeBytes) ? sizeBytes : 0,
+        permissions: permissions || "----------",
+        mtimeEpoch: Number.isFinite(mtimeEpoch) ? mtimeEpoch : 0,
+      });
+    }
+
+    entries.sort((a, b) => {
+      if (a.type === "dir" && b.type !== "dir") return -1;
+      if (a.type !== "dir" && b.type === "dir") return 1;
+      return a.name.localeCompare(b.name, "fr", { sensitivity: "base" });
+    });
+    return entries;
+  }
+
+  public async readTextFile(filePath: string): Promise<string> {
+    const raw = await this.runControlQuery(buildReadFileScript(filePath), 10_000);
+    return raw ?? "";
+  }
+
+  public async writeTextFile(
+    filePath: string,
+    content: string,
+    ownerUser: string
+  ): Promise<boolean> {
+    return this.sendControlScript(
+      buildWriteFileScript(filePath, content, ownerUser),
+      10_000
+    );
+  }
+
+  public async createDirectory(
+    dirPath: string,
+    ownerUser: string
+  ): Promise<boolean> {
+    return this.sendControlScript(buildMkdirScript(dirPath, ownerUser), 8000);
+  }
+
+  public async createFile(
+    filePath: string,
+    ownerUser: string
+  ): Promise<boolean> {
+    return this.sendControlScript(buildTouchFileScript(filePath, ownerUser), 8000);
+  }
+
+  public async renamePath(oldPath: string, newPath: string): Promise<boolean> {
+    return this.sendControlScript(buildRenamePathScript(oldPath, newPath), 8000);
+  }
+
+  public async deletePath(
+    targetPath: string,
+    trashDir: string,
+    permanent = false
+  ): Promise<boolean> {
+    return this.sendControlScript(
+      buildDeletePathScript(targetPath, trashDir, permanent),
+      8000
+    );
+  }
+
+  public async getActiveTerminalCwd(): Promise<string | null> {
+    if (!this.credentials) return null;
+    const raw = await this.runControlQuery(
+      buildGetTerminalCwdScript(this.credentials.username),
+      6000
+    );
+    const trimmed = raw?.trim();
+    return trimmed && trimmed.startsWith("/") ? trimmed : null;
+  }
+
+  /**
+   * Synchronise le répertoire courant du terminal interactif (`cd '<dirPath>'`).
+   */
+  public cdInTerminal(dirPath: string): void {
+    if (!this.emulator || this.destroyed || this.phase !== "revealed") return;
+    this.emulator.serial0_send(`cd ${posixSingleQuote(dirPath)}\n`);
   }
 
   public syncTerminalSize(geometry: TerminalGeometry): void {
@@ -783,6 +1011,11 @@ export class V86DebianController {
         pending.resolve(false);
       }
     }
+    for (const [, pending] of this.queryPendingResolvers) {
+      clearTimeout(pending.timer);
+      pending.resolve(null);
+    }
+    this.queryPendingResolvers.clear();
   }
 
   private async disposeEmulatorOnly(): Promise<void> {

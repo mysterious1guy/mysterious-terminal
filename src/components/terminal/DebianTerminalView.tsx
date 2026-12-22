@@ -27,6 +27,7 @@ export interface DebianTerminalViewHandle {
   write: (text: string) => void;
   reset: () => void;
   focus: () => void;
+  fit: () => void;
   getGeometry: () => TerminalGeometry;
 }
 
@@ -40,6 +41,8 @@ interface DebianTerminalViewProps {
   hostname: string;
   appTheme: AppThemeMode;
   keepDebianClassicBg: boolean;
+  fontSize?: number;
+  onZoomStep?: (delta: number | "reset") => void;
   onTerminalMount: (handle: DebianTerminalViewHandle) => void;
   onUserInput: (data: string) => void;
   onResize: (geometry: TerminalGeometry) => void;
@@ -62,6 +65,8 @@ export function DebianTerminalView({
   hostname,
   appTheme,
   keepDebianClassicBg,
+  fontSize = 14,
+  onZoomStep,
   onTerminalMount,
   onUserInput,
   onResize,
@@ -75,6 +80,7 @@ export function DebianTerminalView({
   const onUserInputRef = useRef(onUserInput);
   const onResizeRef = useRef(onResize);
   const onTerminalMountRef = useRef(onTerminalMount);
+  const onZoomStepRef = useRef(onZoomStep);
 
   const [clipboardNotice, setClipboardNotice] = useState<string | null>(null);
   const [showBootLogs, setShowBootLogs] = useState(false);
@@ -96,6 +102,10 @@ export function DebianTerminalView({
   useEffect(() => {
     onTerminalMountRef.current = onTerminalMount;
   }, [onTerminalMount]);
+
+  useEffect(() => {
+    onZoomStepRef.current = onZoomStep;
+  }, [onZoomStep]);
 
   const showToast = (msg: string) => {
     setClipboardNotice(msg);
@@ -159,6 +169,24 @@ export function DebianTerminalView({
         return true;
       }
 
+      if (isCtrlOrMeta && (key === "+" || key === "=")) {
+        event.preventDefault();
+        onZoomStepRef.current?.(1);
+        return false;
+      }
+
+      if (isCtrlOrMeta && key === "-") {
+        event.preventDefault();
+        onZoomStepRef.current?.(-1);
+        return false;
+      }
+
+      if (isCtrlOrMeta && key === "0") {
+        event.preventDefault();
+        onZoomStepRef.current?.("reset");
+        return false;
+      }
+
       if (isCtrlOrMeta && key === "v") {
         event.preventDefault();
         if (navigator.clipboard?.readText) {
@@ -173,6 +201,24 @@ export function DebianTerminalView({
               showToast("Autorisez le presse-papiers pour coller");
             });
         }
+        return false;
+      }
+
+      if (isCtrlOrMeta && (key === "+" || key === "=")) {
+        event.preventDefault();
+        onZoomStepRef.current?.(1);
+        return false;
+      }
+
+      if (isCtrlOrMeta && key === "-") {
+        event.preventDefault();
+        onZoomStepRef.current?.(-1);
+        return false;
+      }
+
+      if (isCtrlOrMeta && key === "0") {
+        event.preventDefault();
+        onZoomStepRef.current?.("reset");
         return false;
       }
 
@@ -214,6 +260,17 @@ export function DebianTerminalView({
       write: (text: string) => terminal.write(text),
       reset: () => terminal.reset(),
       focus: () => terminal.focus(),
+      fit: () => {
+        try {
+          fitAddon.fit();
+          onResizeRef.current({
+            cols: terminal.cols,
+            rows: terminal.rows,
+          });
+        } catch {
+          // Ignore transient layout measurements
+        }
+      },
       getGeometry: () => ({ cols: terminal.cols, rows: terminal.rows }),
     });
 
@@ -237,6 +294,21 @@ export function DebianTerminalView({
       keepDebianClassicBg
     );
   }, [appTheme, keepDebianClassicBg]);
+
+  // Mise à jour dynamique de la taille de police (zoom +/-/reset) + re-fit automatique
+  useEffect(() => {
+    if (!terminalRef.current) return;
+    terminalRef.current.options.fontSize = fontSize;
+    try {
+      fitAddonRef.current?.fit();
+      onResizeRef.current({
+        cols: terminalRef.current.cols,
+        rows: terminalRef.current.rows,
+      });
+    } catch {
+      // Ignore transient fit errors
+    }
+  }, [fontSize]);
 
   // Donne automatiquement le focus au terminal dès que Debian est prêt
   useEffect(() => {

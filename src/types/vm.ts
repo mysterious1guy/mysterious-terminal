@@ -95,3 +95,12 @@ export interface HotUpdateResult {
   channel: "ttyS1" | "ttyS0";
   message: string;
 }
+
+export interface DebianFsEntry {
+  name: string;
+  path: string;
+  type: "dir" | "file" | "symlink";
+  sizeBytes: number;
+  permissions: string;
+  mtimeEpoch: number;
+}

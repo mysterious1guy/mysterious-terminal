@@ -6,8 +6,10 @@ import {
   ArrowLeft,
   CheckCircle2,
   Download,
+  FolderOpen,
   Loader2,
   Maximize2,
+  Minimize2,
   RotateCcw,
   Save,
   Settings,
@@ -16,6 +18,8 @@ import {
   Upload,
   Wifi,
   WifiOff,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-react";
 import { getVMRuntimeConfig } from "@/lib/config";
 import { opfsStorage } from "@/lib/storage/opfs-storage";
@@ -47,6 +51,12 @@ import {
   DebianTerminalView,
   type DebianTerminalViewHandle,
 } from "./DebianTerminalView";
+import { DesktopWindow } from "@/components/desktop/DesktopWindow";
+import { DebianFileManager } from "@/components/desktop/DebianFileManager";
+import {
+  DockFilesIcon,
+  DockTerminalIcon,
+} from "@/components/desktop/DesktopIcons";
 
 const AUTO_SAVE_INTERVAL_MS = 180_000; // Sauvegarde automatique toutes les 3 minutes
 
@@ -109,6 +119,100 @@ export default function TerminalWorkspaceClient() {
       setActionFeedback((cur) => (cur === msg ? null : cur));
     }, 3200);
   }, []);
+
+  // État du bureau graphique (fenêtres flottantes/plein écran, Dock, zoom & synchro Fichiers)
+  const [terminalWin, setTerminalWin] = useState({
+    open: true,
+    minimized: false,
+    maximized: false,
+  });
+  const [filesWin, setFilesWin] = useState({
+    open: false,
+    minimized: false,
+    maximized: false,
+  });
+  const [focusedApp, setFocusedApp] = useState<"terminal" | "files">("terminal");
+  const [terminalFontSize, setTerminalFontSize] = useState(14);
+  const [filesCurrentPath, setFilesCurrentPath] = useState(
+    `/home/${initialIntent.credentials.username}`
+  );
+  const [filesRefreshToken, setFilesRefreshToken] = useState(0);
+  const fsSyncTimerRef = useRef<number | null>(null);
+
+  const handleZoomStep = useCallback((delta: number | "reset") => {
+    setTerminalFontSize((prev) => {
+      if (delta === "reset") return 14;
+      return Math.max(10, Math.min(24, prev + delta));
+    });
+  }, []);
+
+  const triggerFilesRefresh = useCallback(() => {
+    setFilesRefreshToken((n) => n + 1);
+  }, []);
+
+  const focusTerminalWindow = useCallback(() => {
+    setTerminalWin((prev) => ({ ...prev, open: true, minimized: false }));
+    setFocusedApp("terminal");
+    window.setTimeout(() => {
+      terminalHandleRef.current?.fit();
+      terminalHandleRef.current?.focus();
+    }, 80);
+  }, []);
+
+  const focusFilesWindow = useCallback(() => {
+    setFilesWin((prev) => ({ ...prev, open: true, minimized: false }));
+    setFocusedApp("files");
+    triggerFilesRefresh();
+  }, [triggerFilesRefresh]);
+
+  const handleDockClickTerminal = useCallback(() => {
+    if (!terminalWin.open || terminalWin.minimized) {
+      focusTerminalWindow();
+    } else if (focusedApp !== "terminal") {
+      focusTerminalWindow();
+    } else {
+      setTerminalWin((prev) => ({ ...prev, minimized: true }));
+    }
+  }, [focusTerminalWindow, focusedApp, terminalWin.minimized, terminalWin.open]);
+
+  const handleDockClickFiles = useCallback(() => {
+    if (!filesWin.open || filesWin.minimized) {
+      focusFilesWindow();
+    } else if (focusedApp !== "files") {
+      focusFilesWindow();
+    } else {
+      setFilesWin((prev) => ({ ...prev, minimized: true }));
+    }
+  }, [filesWin.minimized, filesWin.open, focusFilesWindow, focusedApp]);
+
+  const handleSyncFilesFromTerminal = useCallback(async () => {
+    const cwd = await controllerRef.current?.getActiveTerminalCwd();
+    if (cwd) {
+      setFilesCurrentPath(cwd);
+      triggerFilesRefresh();
+      flashFeedback(`Fichiers synchronisé sur ${cwd}`);
+    } else {
+      triggerFilesRefresh();
+    }
+  }, [flashFeedback, triggerFilesRefresh]);
+
+  const handleOpenDirInTerminal = useCallback(
+    (dirPath: string) => {
+      controllerRef.current?.cdInTerminal(dirPath);
+      focusTerminalWindow();
+      flashFeedback(`Terminal placé dans ${dirPath}`);
+    },
+    [flashFeedback, focusTerminalWindow]
+  );
+
+  // Met à jour le chemin personnel si l'utilisateur est renommé à chaud
+  useEffect(() => {
+    setFilesCurrentPath((prev) =>
+      prev.startsWith("/home/") && !prev.startsWith(`/home/${credentials.username}`)
+        ? `/home/${credentials.username}`
+        : prev
+    );
+  }, [credentials.username]);
 
   useEffect(() => {
     setIsCrossOriginIsolated(Boolean(window.crossOriginIsolated));
@@ -658,9 +762,21 @@ export default function TerminalWorkspaceClient() {
     };
   }, []);
 
-  const handleUserInput = useCallback((data: string) => {
-    controllerRef.current?.sendInput(data);
-  }, []);
+  const handleUserInput = useCallback(
+    (data: string) => {
+      controllerRef.current?.sendInput(data);
+      // Dès que l'utilisateur valide une commande (Entrée), rafraîchit le gestionnaire de fichiers
+      if (data.includes("\r") || data.includes("\n")) {
+        if (fsSyncTimerRef.current) {
+          window.clearTimeout(fsSyncTimerRef.current);
+        }
+        fsSyncTimerRef.current = window.setTimeout(() => {
+          setFilesRefreshToken((n) => n + 1);
+        }, 550);
+      }
+    },
+    []
+  );
 
   const handleResize = useCallback((geometry: TerminalGeometry) => {
     controllerRef.current?.syncTerminalSize(geometry);
@@ -920,29 +1036,273 @@ export default function TerminalWorkspaceClient() {
         </div>
       </header>
 
-      {/* Zone terminal Debian plein écran */}
-      <main className="flex-1 min-h-0 flex flex-col">
-        <DebianTerminalView
-          status={status}
-          statusDetail={statusDetail}
-          bootLogs={bootLogs}
-          downloadProgress={downloadProgress}
-          errorMessage={errorMessage}
-          username={credentials.username}
-          hostname={credentials.hostname}
-          appTheme={theme}
-          keepDebianClassicBg={keepDebianClassicBg}
-          onTerminalMount={handleTerminalMount}
-          onUserInput={handleUserInput}
-          onResize={handleResize}
-          onSelectLocalFiles={(disk, state) => {
-            void handleSelectLocalFiles(disk, state);
-          }}
-          onSubmitCustomUrls={(img, st) => {
-            void handleSubmitCustomUrls(img, st);
-          }}
-          onRetry={handleRetry}
-        />
+      {/* Bureau graphique Debian personnalisé : fenêtres flottantes/plein écran + Dock */}
+      <main className="relative flex-1 min-h-0 overflow-hidden bg-[radial-gradient(ellipse_at_top,_#121d33_0%,_#080d17_55%,_#04060b_100%)]">
+        {/* Fenêtre Terminal (montée en permanence pour ne jamais relancer la VM Debian) */}
+        <DesktopWindow
+          id="terminal"
+          title={`${credentials.username}@${credentials.hostname}: ~`}
+          open={status !== "ready" ? true : terminalWin.open}
+          minimized={status !== "ready" ? false : terminalWin.minimized}
+          maximized={status !== "ready" ? true : terminalWin.maximized}
+          hideChrome={status !== "ready"}
+          keepMountedWhenClosed
+          zIndex={status !== "ready" ? 30 : focusedApp === "terminal" ? 25 : 15}
+          isFocused={focusedApp === "terminal"}
+          initialBounds={{ x: 64, y: 24, width: 820, height: 480 }}
+          minWidth={400}
+          minHeight={260}
+          onFocus={() => setFocusedApp("terminal")}
+          onClose={() =>
+            setTerminalWin((prev) => ({ ...prev, open: false }))
+          }
+          onMinimize={() =>
+            setTerminalWin((prev) => ({ ...prev, minimized: true }))
+          }
+          onToggleMaximize={() =>
+            setTerminalWin((prev) => ({
+              ...prev,
+              maximized: !prev.maximized,
+            }))
+          }
+          onBoundsChange={() => terminalHandleRef.current?.fit()}
+          titlebarCenter={
+            <span className="font-terminal text-xs font-medium text-neutral-200 truncate">
+              {credentials.username}@{credentials.hostname}: ~
+            </span>
+          }
+          titlebarRight={
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => handleZoomStep(-1)}
+                className="p-1 rounded hover:bg-white/10 text-neutral-300 hover:text-white transition-colors cursor-pointer"
+                title="Dézoomer le terminal (Ctrl -)"
+              >
+                <ZoomOut className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => handleZoomStep("reset")}
+                className="px-1.5 py-0.5 rounded hover:bg-white/10 font-terminal text-[10px] text-neutral-300 hover:text-white transition-colors cursor-pointer"
+                title="Réinitialiser le zoom (Ctrl 0)"
+              >
+                {Math.round((terminalFontSize / 14) * 100)}%
+              </button>
+              <button
+                type="button"
+                onClick={() => handleZoomStep(1)}
+                className="p-1 rounded hover:bg-white/10 text-neutral-300 hover:text-white transition-colors cursor-pointer"
+                title="Zoomer le terminal (Ctrl +)"
+              >
+                <ZoomIn className="w-3.5 h-3.5" />
+              </button>
+              <span className="h-3.5 w-px bg-white/15 mx-0.5" />
+              <button
+                type="button"
+                onClick={() => {
+                  focusFilesWindow();
+                  void handleSyncFilesFromTerminal();
+                }}
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-white/10 text-[11px] text-sky-300 transition-colors cursor-pointer"
+                title="Ouvrir le gestionnaire de fichiers dans le dossier courant du terminal"
+              >
+                <FolderOpen className="w-3.5 h-3.5" />
+                <span className="hidden sm:inline">Fichiers</span>
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setTerminalWin((prev) => ({
+                    ...prev,
+                    maximized: !prev.maximized,
+                  }))
+                }
+                className="p-1 rounded hover:bg-white/10 text-neutral-300 hover:text-white transition-colors cursor-pointer"
+                title={
+                  terminalWin.maximized
+                    ? "Passer en fenêtre flottante"
+                    : "Plein écran"
+                }
+              >
+                {terminalWin.maximized ? (
+                  <Minimize2 className="w-3.5 h-3.5" />
+                ) : (
+                  <Maximize2 className="w-3.5 h-3.5" />
+                )}
+              </button>
+            </div>
+          }
+        >
+          <DebianTerminalView
+            status={status}
+            statusDetail={statusDetail}
+            bootLogs={bootLogs}
+            downloadProgress={downloadProgress}
+            errorMessage={errorMessage}
+            username={credentials.username}
+            hostname={credentials.hostname}
+            appTheme={theme}
+            keepDebianClassicBg={keepDebianClassicBg}
+            fontSize={terminalFontSize}
+            onZoomStep={handleZoomStep}
+            onTerminalMount={handleTerminalMount}
+            onUserInput={handleUserInput}
+            onResize={handleResize}
+            onSelectLocalFiles={(disk, state) => {
+              void handleSelectLocalFiles(disk, state);
+            }}
+            onSubmitCustomUrls={(img, st) => {
+              void handleSubmitCustomUrls(img, st);
+            }}
+            onRetry={handleRetry}
+          />
+        </DesktopWindow>
+
+        {status === "ready" && (
+          <>
+            {/* Fenêtre Gestionnaire de fichiers ("Fichiers") synchronisée avec Debian 12 */}
+            <DesktopWindow
+              id="files"
+              title="Fichiers"
+              open={filesWin.open}
+              minimized={filesWin.minimized}
+              maximized={filesWin.maximized}
+              zIndex={focusedApp === "files" ? 25 : 15}
+              isFocused={focusedApp === "files"}
+              initialBounds={{ x: 110, y: 48, width: 840, height: 500 }}
+              minWidth={500}
+              minHeight={340}
+              onFocus={() => setFocusedApp("files")}
+              onClose={() => setFilesWin((prev) => ({ ...prev, open: false }))}
+              onMinimize={() =>
+                setFilesWin((prev) => ({ ...prev, minimized: true }))
+              }
+              onToggleMaximize={() =>
+                setFilesWin((prev) => ({
+                  ...prev,
+                  maximized: !prev.maximized,
+                }))
+              }
+              titlebarCenter={
+                <span className="text-xs font-semibold text-neutral-100 truncate">
+                  Fichiers — {filesCurrentPath}
+                </span>
+              }
+              titlebarRight={
+                <button
+                  type="button"
+                  onClick={() =>
+                    setFilesWin((prev) => ({
+                      ...prev,
+                      maximized: !prev.maximized,
+                    }))
+                  }
+                  className="p-1 rounded hover:bg-white/10 text-neutral-300 hover:text-white transition-colors cursor-pointer"
+                  title={
+                    filesWin.maximized
+                      ? "Passer en fenêtre flottante"
+                      : "Plein écran"
+                  }
+                >
+                  {filesWin.maximized ? (
+                    <Minimize2 className="w-3.5 h-3.5" />
+                  ) : (
+                    <Maximize2 className="w-3.5 h-3.5" />
+                  )}
+                </button>
+              }
+            >
+              <DebianFileManager
+                username={credentials.username}
+                isVmReady={status === "ready"}
+                currentPath={filesCurrentPath}
+                refreshToken={filesRefreshToken}
+                onNavigatePath={(next) => setFilesCurrentPath(next)}
+                onListDirectory={(dir, hidden) =>
+                  controllerRef.current?.listDirectory(dir, hidden) ??
+                  Promise.resolve([])
+                }
+                onReadFile={(p) =>
+                  controllerRef.current?.readTextFile(p) ?? Promise.resolve("")
+                }
+                onWriteFile={(p, content) =>
+                  controllerRef.current?.writeTextFile(
+                    p,
+                    content,
+                    credentials.username
+                  ) ?? Promise.resolve(false)
+                }
+                onCreateDirectory={(p) =>
+                  controllerRef.current?.createDirectory(
+                    p,
+                    credentials.username
+                  ) ?? Promise.resolve(false)
+                }
+                onCreateFile={(p) =>
+                  controllerRef.current?.createFile(p, credentials.username) ??
+                  Promise.resolve(false)
+                }
+                onRenamePath={(oldP, newP) =>
+                  controllerRef.current?.renamePath(oldP, newP) ??
+                  Promise.resolve(false)
+                }
+                onDeletePath={(target, permanent) =>
+                  controllerRef.current?.deletePath(
+                    target,
+                    `/home/${credentials.username}/.local/share/Trash/files`,
+                    permanent
+                  ) ?? Promise.resolve(false)
+                }
+                onOpenInTerminal={handleOpenDirInTerminal}
+                onSyncFromTerminal={handleSyncFilesFromTerminal}
+              />
+            </DesktopWindow>
+
+            {/* Dock flottant centré en bas avec les 2 icônes (Fichiers & Terminal) */}
+            <div className="pointer-events-none absolute bottom-3 inset-x-0 z-40 flex justify-center">
+              <div className="pointer-events-auto flex items-center gap-3 px-3.5 py-2 rounded-2xl bg-[#161a24]/80 backdrop-blur-xl border border-white/15 shadow-[0_14px_40px_rgba(0,0,0,0.6)]">
+                <button
+                  type="button"
+                  onClick={handleDockClickFiles}
+                  className="group relative flex flex-col items-center cursor-pointer transition-transform duration-150 hover:-translate-y-1 hover:scale-110 active:scale-95"
+                  title="Fichiers (Gestionnaire de fichiers Debian)"
+                  aria-label="Ouvrir Fichiers"
+                >
+                  <DockFilesIcon className="w-11 h-11 drop-shadow-[0_4px_10px_rgba(0,0,0,0.5)]" />
+                  <span
+                    className={`mt-1 w-1.5 h-1.5 rounded-full transition-opacity ${
+                      filesWin.open
+                        ? focusedApp === "files" && !filesWin.minimized
+                          ? "bg-sky-400 opacity-100"
+                          : "bg-white/60 opacity-100"
+                        : "opacity-0"
+                    }`}
+                  />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleDockClickTerminal}
+                  className="group relative flex flex-col items-center cursor-pointer transition-transform duration-150 hover:-translate-y-1 hover:scale-110 active:scale-95"
+                  title="Terminal (Debian 12)"
+                  aria-label="Ouvrir Terminal"
+                >
+                  <DockTerminalIcon className="w-11 h-11 drop-shadow-[0_4px_10px_rgba(0,0,0,0.5)]" />
+                  <span
+                    className={`mt-1 w-1.5 h-1.5 rounded-full transition-opacity ${
+                      terminalWin.open
+                        ? focusedApp === "terminal" && !terminalWin.minimized
+                          ? "bg-sky-400 opacity-100"
+                          : "bg-white/60 opacity-100"
+                        : "opacity-0"
+                    }`}
+                  />
+                </button>
+              </div>
+            </div>
+          </>
+        )}
       </main>
 
       {/* Barre inférieure : raccourcis, auto-save & COOP/COEP */}

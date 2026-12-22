@@ -6,11 +6,11 @@ import type { AppThemeMode } from "@/types/vm";
  * pour des captures d'écran de TP indiscernables d'une machine physique Debian.
  */
 export const DEBIAN_CLASSIC_XTERM_THEME: ITheme = {
-  background: "#0c0c0c",
-  foreground: "#e5e5e5",
-  cursor: "#e5e5e5",
-  cursorAccent: "#0c0c0c",
-  selectionBackground: "rgba(114, 159, 207, 0.35)",
+  background: "#081429",
+  foreground: "#e6edf7",
+  cursor: "#5cc8ff",
+  cursorAccent: "#081429",
+  selectionBackground: "rgba(92, 200, 255, 0.28)",
   selectionForeground: "#ffffff",
   black: "#2e3436",
   red: "#cc0000",
