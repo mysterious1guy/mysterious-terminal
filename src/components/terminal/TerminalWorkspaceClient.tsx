@@ -14,7 +14,6 @@ import {
   Save,
   Settings,
   ShieldCheck,
-  Terminal as TerminalIcon,
   Upload,
   Wifi,
   WifiOff,
@@ -86,6 +85,9 @@ export default function TerminalWorkspaceClient() {
   const controllerRef = useRef<V86DebianController | null>(null);
   const terminalHandleRef = useRef<DebianTerminalViewHandle | null>(null);
   const bootMediaRef = useRef<VMBootMedia | null>(null);
+  const cachedInitStateRef = useRef<{ url: string; buffer: ArrayBuffer } | null>(
+    null
+  );
   const importInputRef = useRef<HTMLInputElement | null>(null);
 
   const [credentials, setCredentials] = useState(initialIntent.credentials);
@@ -447,16 +449,24 @@ export default function TerminalWorkspaceClient() {
           }
         }
 
-        // 2. Sinon, tente le snapshot mémoire de démarrage rapide (avec fallback boot complet)
+        // 2. Sinon, tente le snapshot mémoire de démarrage rapide (cache RAM puis OPFS/réseau)
         let initStateBuffer: ArrayBuffer | undefined;
         if (params.stateUrl) {
-          setStatusDetail("Vérification du snapshot de démarrage rapide...");
-          const fetchedState = await opfsStorage.ensureInitialState({
-            url: params.stateUrl,
-            onProgress: (p) => setDownloadProgress(p),
-          });
-          if (fetchedState) {
-            initStateBuffer = fetchedState;
+          if (cachedInitStateRef.current?.url === params.stateUrl) {
+            initStateBuffer = cachedInitStateRef.current.buffer;
+          } else {
+            setStatusDetail("Vérification du snapshot de démarrage rapide...");
+            const fetchedState = await opfsStorage.ensureInitialState({
+              url: params.stateUrl,
+              onProgress: (p) => setDownloadProgress(p),
+            });
+            if (fetchedState) {
+              cachedInitStateRef.current = {
+                url: params.stateUrl,
+                buffer: fetchedState,
+              };
+              initStateBuffer = fetchedState;
+            }
           }
         }
 
@@ -923,15 +933,6 @@ export default function TerminalWorkspaceClient() {
             <ArrowLeft className="w-4 h-4" />
             <span className="hidden sm:inline">Accueil</span>
           </Link>
-
-          <span className="h-4 w-px bg-[var(--border-subtle)]" />
-
-          <div className="flex items-center gap-2 min-w-0">
-            <TerminalIcon className="w-4 h-4 text-[var(--accent-primary)] shrink-0" />
-            <span className="font-terminal text-xs sm:text-sm font-semibold truncate">
-              {credentials.username}@{credentials.hostname}
-            </span>
-          </div>
         </div>
 
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">

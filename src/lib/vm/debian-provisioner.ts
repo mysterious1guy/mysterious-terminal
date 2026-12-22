@@ -71,12 +71,12 @@ if getent group sudo >/dev/null 2>&1; then
   usermod -aG sudo "$MT_USER" 2>/dev/null || true
 fi
 if [ -d /etc/sudoers.d ]; then
-  printf '%%sudo ALL=(ALL:ALL) ALL\\n' > /etc/sudoers.d/10-mysterious-sudo
+  printf 'Defaults !fqdn\n%%sudo ALL=(ALL:ALL) ALL\n' > /etc/sudoers.d/10-mysterious-sudo
   chmod 0440 /etc/sudoers.d/10-mysterious-sudo
 fi
 
-# 3. Injection sécurisée des mots de passe (utilisateur + root) via chpasswd
-printf '%s:%s\\n%s:%s\\n' "root" "$MT_ROOT_PASS" "$MT_USER" "$MT_USER_PASS" | chpasswd
+# 3. Injection sécurisée des mots de passe (utilisateur + root) via chpasswd SHA256 (rapide en WASM)
+printf '%s:%s\\n%s:%s\\n' "root" "$MT_ROOT_PASS" "$MT_USER" "$MT_USER_PASS" | chpasswd -c SHA256
 
 # 4. Fidélité visuelle Debian 12 classique (prompt vert/bleu + TERM=xterm-256color)
 USER_HOME=$(getent passwd "$MT_USER" | cut -d: -f6)
@@ -125,7 +125,7 @@ cat <<EOF_GETTY > /etc/systemd/system/serial-getty@ttyS0.service.d/autologin.con
 ExecStart=
 ExecStart=-/sbin/agetty --autologin $MT_USER --noclear %I 115200,38400,9600 vt220
 EOF_GETTY
-systemctl daemon-reload >/dev/null 2>&1 || true
+(systemctl daemon-reload >/dev/null 2>&1 &)
 
 # 5. Agent de contrôle hors-bande sur /dev/ttyS1 (mises à jour à chaud + RPC Fichiers)
 if [ -c /dev/ttyS1 ]; then
@@ -234,12 +234,12 @@ export function buildHotPasswordScript(params: {
   const lines: string[] = ["set -e"];
   if (params.rootPassword) {
     lines.push(
-      `printf '%s:%s\\n' 'root' ${posixSingleQuote(params.rootPassword)} | chpasswd`
+      `printf '%s:%s\\n' 'root' ${posixSingleQuote(params.rootPassword)} | chpasswd -c SHA256`
     );
   }
   if (params.username && params.userPassword) {
     lines.push(
-      `printf '%s:%s\\n' ${posixSingleQuote(params.username.trim())} ${posixSingleQuote(params.userPassword)} | chpasswd`
+      `printf '%s:%s\\n' ${posixSingleQuote(params.username.trim())} ${posixSingleQuote(params.userPassword)} | chpasswd -c SHA256`
     );
   }
   return `${lines.join("\n")}\n`;
