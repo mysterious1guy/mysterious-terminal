@@ -35,13 +35,14 @@ import { DebianFileIcon, DebianFolderIcon } from "./DesktopIcons";
 interface DebianFileManagerProps {
   username: string;
   isVmReady: boolean;
+  isVisible: boolean;
   currentPath: string;
   refreshToken: number;
   onNavigatePath: (nextPath: string) => void;
   onListDirectory: (
     dirPath: string,
     includeHidden: boolean
-  ) => Promise<DebianFsEntry[]>;
+  ) => Promise<DebianFsEntry[] | null>;
   onReadFile: (filePath: string) => Promise<string>;
   onWriteFile: (filePath: string, content: string) => Promise<boolean>;
   onCreateDirectory: (dirPath: string) => Promise<boolean>;
@@ -66,6 +67,7 @@ function joinPath(base: string, name: string): string {
 export function DebianFileManager({
   username,
   isVmReady,
+  isVisible,
   currentPath,
   refreshToken,
   onNavigatePath,
@@ -84,6 +86,7 @@ export function DebianFileManager({
 
   const [entries, setEntries] = useState<DebianFsEntry[]>([]);
   const [loading, setLoading] = useState(false);
+  const [syncTimedOut, setSyncTimedOut] = useState(false);
   const [viewMode, setViewMode] = useState<"grid" | "list">("grid");
   const [showHidden, setShowHidden] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
@@ -115,23 +118,42 @@ export function DebianFileManager({
     }, 2400);
   }, []);
 
-  const loadCurrentDirectory = useCallback(async () => {
-    if (!isVmReady) return;
-    setLoading(true);
-    try {
-      const list = await onListDirectory(currentPath, showHidden);
-      setEntries(list);
-      setSelectedEntry((prev) =>
-        prev ? list.find((item) => item.path === prev.path) ?? null : null
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, [currentPath, isVmReady, onListDirectory, showHidden]);
+  const loadCurrentDirectory = useCallback(
+    async (silent = false) => {
+      if (!isVmReady) return;
+      if (!silent) setLoading(true);
+      try {
+        const list = await onListDirectory(currentPath, showHidden);
+        if (list === null) {
+          setSyncTimedOut(true);
+          return;
+        }
+        setSyncTimedOut(false);
+        setEntries(list);
+        setSelectedEntry((prev) =>
+          prev ? list.find((item) => item.path === prev.path) ?? null : null
+        );
+      } finally {
+        if (!silent) setLoading(false);
+      }
+    },
+    [currentPath, isVmReady, onListDirectory, showHidden]
+  );
 
   useEffect(() => {
-    void loadCurrentDirectory();
+    void loadCurrentDirectory(false);
   }, [loadCurrentDirectory, refreshToken]);
+
+  // Synchronisation automatique en direct (toutes les 2,5 s uniquement quand la fenêtre Fichiers est visible)
+  useEffect(() => {
+    if (!isVmReady || !isVisible || editorFile || promptMode || isMutating) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      void loadCurrentDirectory(true);
+    }, 2500);
+    return () => window.clearInterval(timer);
+  }, [editorFile, isMutating, isVisible, isVmReady, loadCurrentDirectory, promptMode]);
 
   const navigate = useCallback(
     (targetPath: string, pushHistory = true) => {
@@ -263,7 +285,9 @@ export function DebianFileManager({
       setPromptMode(null);
       setPromptValue("");
       if (ok) {
-        await loadCurrentDirectory();
+        await loadCurrentDirectory(false);
+      } else {
+        showNotice("Impossible d'appliquer l'action dans Debian — réessayez");
       }
     } finally {
       setIsMutating(false);
@@ -282,7 +306,9 @@ export function DebianFileManager({
             : `« ${entry.name} » déplacé dans la Corbeille`
         );
         setSelectedEntry(null);
-        await loadCurrentDirectory();
+        await loadCurrentDirectory(false);
+      } else {
+        showNotice("Échec de la suppression dans Debian — réessayez");
       }
     } finally {
       setIsMutating(false);
@@ -298,7 +324,9 @@ export function DebianFileManager({
     );
     if (ok) {
       showNotice(`Fichier « ${editorFile.entry.name} » enregistré`);
-      await loadCurrentDirectory();
+      await loadCurrentDirectory(false);
+    } else {
+      showNotice("Échec de l'enregistrement dans Debian — réessayez");
     }
   };
 
@@ -589,9 +617,11 @@ export function DebianFileManager({
               <span>
                 {loading
                   ? "Lecture du répertoire Debian..."
-                  : searchQuery
-                    ? "Aucun fichier ne correspond à la recherche."
-                    : "Ce dossier est vide."}
+                  : syncTimedOut
+                    ? "Synchronisation Debian occupée — cliquez sur Rafraîchir."
+                    : searchQuery
+                      ? "Aucun fichier ne correspond à la recherche."
+                      : "Ce dossier est vide."}
               </span>
             </div>
           ) : viewMode === "grid" ? (

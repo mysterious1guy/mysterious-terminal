@@ -761,14 +761,20 @@ export class V86DebianController {
   }
 
   /**
-   * Envoie des octets sur /dev/ttyS1 par petits paquets (8 octets / 10 ms)
-   * pour ne jamais saturer le FIFO matériel de 16 octets de l'UART 16550A.
+   * Envoie des octets sur /dev/ttyS1 par petits paquets (12 octets / 6 ms)
+   * pour ne jamais saturer le FIFO matériel de 16 octets de l'UART 16550A,
+   * avec annulation propre si le délai expire (zéro entrelacement).
    */
-  private sendSerial1Paced(bytes: Uint8Array): void {
+  private sendSerial1Paced(
+    bytes: Uint8Array,
+    token: { cancelled: boolean }
+  ): void {
     let offset = 0;
-    const CHUNK = 8;
+    const CHUNK = 12;
     const step = () => {
-      if (this.destroyed || !this.emulator || offset >= bytes.length) return;
+      if (token.cancelled || this.destroyed || !this.emulator || offset >= bytes.length) {
+        return;
+      }
       const slice = bytes.subarray(
         offset,
         Math.min(offset + CHUNK, bytes.length)
@@ -779,8 +785,8 @@ export class V86DebianController {
         return;
       }
       offset += CHUNK;
-      if (offset < bytes.length) {
-        setTimeout(step, 10);
+      if (offset < bytes.length && !token.cancelled) {
+        setTimeout(step, 6);
       }
     };
     step();
@@ -799,9 +805,11 @@ export class V86DebianController {
       }
       const packet = buildControlChannelPacket(shellScript);
       const bytes = new TextEncoder().encode(packet);
+      const token = { cancelled: false };
 
       return new Promise<boolean>((resolve) => {
         const timer = setTimeout(() => {
+          token.cancelled = true;
           const idx = this.controlPendingResolvers.findIndex(
             (entry) => entry.resolve === resolve
           );
@@ -809,8 +817,14 @@ export class V86DebianController {
           resolve(false);
         }, timeoutMs);
 
-        this.controlPendingResolvers.push({ resolve, timer });
-        this.sendSerial1Paced(bytes);
+        this.controlPendingResolvers.push({
+          resolve: (ok) => {
+            token.cancelled = true;
+            resolve(ok);
+          },
+          timer,
+        });
+        this.sendSerial1Paced(bytes, token);
       });
     });
   }
@@ -830,31 +844,40 @@ export class V86DebianController {
       const qid = `q${this.querySeq}`;
       const packet = buildControlQueryPacket(qid, shellScript);
       const bytes = new TextEncoder().encode(packet);
+      const token = { cancelled: false };
 
       return new Promise<string | null>((resolve) => {
         const timer = setTimeout(() => {
+          token.cancelled = true;
           this.queryPendingResolvers.delete(qid);
           resolve(null);
         }, timeoutMs);
 
-        this.queryPendingResolvers.set(qid, { resolve, timer });
-        this.sendSerial1Paced(bytes);
+        this.queryPendingResolvers.set(qid, {
+          resolve: (out) => {
+            token.cancelled = true;
+            resolve(out);
+          },
+          timer,
+        });
+        this.sendSerial1Paced(bytes, token);
       });
     });
   }
 
   /**
    * Liste les fichiers et dossiers réels d'un chemin Debian 12.
+   * Renvoie `null` en cas de timeout/indisponibilité (pour ne jamais afficher "dossier vide" à tort).
    */
   public async listDirectory(
     dirPath: string,
     includeHidden = false
-  ): Promise<DebianFsEntry[]> {
+  ): Promise<DebianFsEntry[] | null> {
     const raw = await this.runControlQuery(
       buildSafeListDirScript(dirPath, includeHidden),
-      12_000
+      10_000
     );
-    if (!raw) return [];
+    if (raw === null) return null;
 
     const normalizedBase =
       dirPath === "/" ? "" : dirPath.replace(/\/+$/, "");
@@ -868,10 +891,11 @@ export class V86DebianController {
       const name = nameParts.join("\t");
       if (!name || name === "." || name === "..") continue;
 
+      const lowerType = rawType.toLowerCase();
       const type: DebianFsEntry["type"] =
-        rawType === "dir"
+        lowerType === "dir" || lowerType === "directory"
           ? "dir"
-          : rawType === "symlink"
+          : lowerType === "symlink" || lowerType === "symbolic link"
             ? "symlink"
             : "file";
       const sizeBytes = Number.parseInt(rawSize, 10);
@@ -961,7 +985,7 @@ export class V86DebianController {
   public syncTerminalSize(geometry: TerminalGeometry): void {
     this.geometry = { ...geometry };
     if (!this.emulator || this.destroyed || this.phase !== "revealed") return;
-    void this.sendControlScript(buildHotResizeScript(geometry), 2500);
+    void this.sendControlScript(buildHotResizeScript(geometry), 4000);
   }
 
   /**

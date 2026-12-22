@@ -54,6 +54,7 @@ import { DesktopWindow } from "@/components/desktop/DesktopWindow";
 import { DebianFileManager } from "@/components/desktop/DebianFileManager";
 import {
   DockFilesIcon,
+  DockSettingsIcon,
   DockTerminalIcon,
 } from "@/components/desktop/DesktopIcons";
 
@@ -429,10 +430,10 @@ export default function TerminalWorkspaceClient() {
 
         await refreshOfflineReadiness();
 
-        // 1. Reprise d'une session utilisateur sauvegardée dans OPFS (version >= 2 avec agent Fichiers)
+        // 1. Reprise d'une session utilisateur sauvegardée dans OPFS (version >= 3 avec agent Fichiers immortel & exit natif)
         if (params.resumeSavedSession) {
           const saved = await opfsStorage.loadUserSession();
-          if (saved && saved.metadata.version >= 2) {
+          if (saved && saved.metadata.version >= 3) {
             const restoredCreds = {
               ...credentials,
               username: saved.metadata.username,
@@ -454,11 +455,11 @@ export default function TerminalWorkspaceClient() {
               params.overrideRelayType
             );
             return;
-          } else if (saved && saved.metadata.version < 2) {
+          } else if (saved && saved.metadata.version < 3) {
             await opfsStorage.clearSavedSession();
             setLastSavedAt(null);
             flashFeedback(
-              "Mise à jour du bureau Debian 12 — initialisation avec Fichiers synchronisé"
+              "Mise à jour SIMPLE VM — initialisation du bureau et de la synchronisation Fichiers"
             );
           }
         }
@@ -802,7 +803,7 @@ export default function TerminalWorkspaceClient() {
         }
         fsSyncTimerRef.current = window.setTimeout(() => {
           setFilesRefreshToken((n) => n + 1);
-        }, 650);
+        }, 400);
       }
     },
     []
@@ -1044,23 +1045,32 @@ export default function TerminalWorkspaceClient() {
 
           <ThemeToggleButton compact />
 
-          {/* Bouton Paramètres (ouvre le tiroir sans fermer la VM) */}
-          <button
-            type="button"
-            onClick={() => setSettingsOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-[var(--accent-contrast)] px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer"
-            title="Paramètres, Profil Debian à chaud & OPFS"
-          >
-            <Settings className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">Paramètres</span>
-          </button>
+          {/* Accès Paramètres de secours uniquement en cas d'erreur/avant apparition du Dock */}
+          {(status === "error" || status === "needs-image") && (
+            <button
+              type="button"
+              onClick={() => setSettingsOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-[var(--accent-contrast)] px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer"
+              title="Paramètres, Profil Debian à chaud & OPFS"
+            >
+              <Settings className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Paramètres</span>
+            </button>
+          )}
         </div>
       </header>
 
-      {/* Bureau graphique Debian personnalisé : fond d'écran + fenêtres flottantes/plein écran + Dock */}
+      {/* Bureau graphique Debian personnalisé : fond d'écran clair/sombre + fenêtres flottantes/plein écran + Dock */}
       <main
-        className="relative flex-1 min-h-0 overflow-hidden bg-[#0b1d3a] bg-cover bg-center bg-no-repeat"
-        style={{ backgroundImage: "url('/wallpapers/debian-emerald.svg')" }}
+        className={`relative flex-1 min-h-0 overflow-hidden bg-cover bg-center bg-no-repeat transition-[background-image,background-color] duration-300 ${
+          theme === "dark" ? "bg-[#091933]" : "bg-[#dbeafe]"
+        }`}
+        style={{
+          backgroundImage:
+            theme === "dark"
+              ? "url('/wallpapers/debian-dark.svg')"
+              : "url('/wallpapers/debian-light.svg')",
+        }}
       >
         {/* Fenêtre Terminal (montée en permanence pour ne jamais relancer la VM Debian) */}
         <DesktopWindow
@@ -1197,7 +1207,10 @@ export default function TerminalWorkspaceClient() {
               initialBounds={{ x: 110, y: 48, width: 840, height: 500 }}
               minWidth={500}
               minHeight={340}
-              onFocus={() => setFocusedApp("files")}
+              onFocus={() => {
+                setFocusedApp("files");
+                triggerFilesRefresh();
+              }}
               onClose={() => setFilesWin((prev) => ({ ...prev, open: false }))}
               onMinimize={() =>
                 setFilesWin((prev) => ({ ...prev, minimized: true }))
@@ -1240,12 +1253,13 @@ export default function TerminalWorkspaceClient() {
               <DebianFileManager
                 username={credentials.username}
                 isVmReady={status === "ready"}
+                isVisible={filesWin.open && !filesWin.minimized}
                 currentPath={filesCurrentPath}
                 refreshToken={filesRefreshToken}
                 onNavigatePath={(next) => setFilesCurrentPath(next)}
                 onListDirectory={(dir, hidden) =>
                   controllerRef.current?.listDirectory(dir, hidden) ??
-                  Promise.resolve([])
+                  Promise.resolve(null)
                 }
                 onReadFile={(p) =>
                   controllerRef.current?.readTextFile(p) ?? Promise.resolve("")
@@ -1283,9 +1297,15 @@ export default function TerminalWorkspaceClient() {
               />
             </DesktopWindow>
 
-            {/* Dock flottant centré en bas avec les 2 icônes (Fichiers & Terminal) */}
+            {/* Dock flottant centré en bas avec les 3 applications (Fichiers, Terminal, Paramètres) */}
             <div className="pointer-events-none absolute bottom-3 inset-x-0 z-40 flex justify-center">
-              <div className="pointer-events-auto flex items-center gap-3 px-3.5 py-2 rounded-2xl bg-[#161a24]/80 backdrop-blur-xl border border-white/15 shadow-[0_14px_40px_rgba(0,0,0,0.6)]">
+              <div
+                className={`pointer-events-auto flex items-center gap-3 px-3.5 py-2 rounded-2xl backdrop-blur-xl border shadow-[0_14px_40px_rgba(0,0,0,0.45)] ${
+                  theme === "dark"
+                    ? "bg-[#161a24]/80 border-white/15"
+                    : "bg-slate-900/65 border-white/30"
+                }`}
+              >
                 <button
                   type="button"
                   onClick={handleDockClickFiles}
@@ -1319,6 +1339,23 @@ export default function TerminalWorkspaceClient() {
                         ? focusedApp === "terminal" && !terminalWin.minimized
                           ? "bg-sky-400 opacity-100"
                           : "bg-white/60 opacity-100"
+                        : "opacity-0"
+                    }`}
+                  />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setSettingsOpen((v) => !v)}
+                  className="group relative flex flex-col items-center cursor-pointer transition-transform duration-150 hover:-translate-y-1 hover:scale-110 active:scale-95"
+                  title="Paramètres (Profil Debian à chaud, OPFS & Sauvegarde)"
+                  aria-label="Ouvrir Paramètres"
+                >
+                  <DockSettingsIcon className="w-11 h-11 drop-shadow-[0_4px_10px_rgba(0,0,0,0.5)]" />
+                  <span
+                    className={`mt-1 w-1.5 h-1.5 rounded-full transition-opacity ${
+                      settingsOpen
+                        ? "bg-sky-400 opacity-100"
                         : "opacity-0"
                     }`}
                   />

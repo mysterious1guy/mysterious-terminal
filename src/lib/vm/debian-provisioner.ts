@@ -136,32 +136,37 @@ ExecStart=-/sbin/agetty --autologin $MT_USER --noclear %I 115200,38400,9600 vt22
 EOF_GETTY
 (sleep 2; systemctl daemon-reload >/dev/null 2>&1) &
 
-# 5. Agent de contrôle hors-bande sur /dev/ttyS1 (mode bloquant icanon : 0% CPU au repos)
+# 5. Agent de contrôle hors-bande immortel sur /dev/ttyS1 (mode bloquant icanon : 0% CPU au repos)
+stat / >/dev/null 2>&1 || true
 if [ -c /dev/ttyS1 ]; then
   cat <<'EOF_AGENT' > /run/mt-agent.sh
 #!/bin/bash
 trap '' HUP INT TERM
-stty -F /dev/ttyS1 115200 icanon -echo -echoe -echok -icrnl -onlcr -hupcl clocal 2>/dev/null || true
-exec 3<>/dev/ttyS1
-while IFS= read -r line <&3; do
-  line="\${line%\$'\\r'}"
-  case "$line" in
-    *MTCMD:*)
-      payload="\${line#*MTCMD:}"
-      if printf '%s' "$payload" | base64 -d | sh >/dev/null 2>&1; then
-        printf '${CONTROL_OK_MARKER}\\n' >&3
-      else
-        printf '${CONTROL_ERR_MARKER}\\n' >&3
-      fi
-      ;;
-    *MTQRY:*)
-      rest="\${line#*MTQRY:}"
-      qid="\${rest%%:*}"
-      payload="\${rest#*:}"
-      out=$(printf '%s' "$payload" | base64 -d | sh 2>/dev/null | base64 -w 0 2>/dev/null || true)
-      printf '${CONTROL_RES_PREFIX}%s:%s${CONTROL_RES_SUFFIX}\\n' "$qid" "$out" >&3
-      ;;
-  esac
+while true; do
+  stty -F /dev/ttyS1 115200 icanon -echo -echoe -echok -icrnl -onlcr -hupcl clocal 2>/dev/null || true
+  exec 3<>/dev/ttyS1 2>/dev/null || { sleep 1; continue; }
+  while IFS= read -r line <&3; do
+    line="\${line%\$'\\r'}"
+    case "$line" in
+      *MTCMD:*)
+        payload="\${line#*MTCMD:}"
+        if printf '%s' "$payload" | base64 -d | bash >/dev/null 2>&1; then
+          printf '${CONTROL_OK_MARKER}\\n' >&3
+        else
+          printf '${CONTROL_ERR_MARKER}\\n' >&3
+        fi
+        ;;
+      *MTQRY:*)
+        rest="\${line#*MTQRY:}"
+        qid="\${rest%%:*}"
+        payload="\${rest#*:}"
+        out=$(printf '%s' "$payload" | base64 -d | bash 2>/dev/null | base64 -w 0 2>/dev/null || true)
+        printf '${CONTROL_RES_PREFIX}%s:%s${CONTROL_RES_SUFFIX}\\n' "$qid" "$out" >&3
+        ;;
+    esac
+  done
+  exec 3>&- 2>/dev/null || true
+  sleep 0.5
 done
 EOF_AGENT
   pkill -f "/bin/bash /run/mt-agent.sh" >/dev/null 2>&1 || true
@@ -384,29 +389,19 @@ done
 }
 
 /**
- * Liste proprement les entrées même avec espaces/accents en utilisant `find -maxdepth 1`.
+ * Liste ultra-rapide en un seul appel `stat` (zéro `find`, zéro boucle de fork par fichier).
+ * Format TSV strict : type\tsize\tmtime\tperms\tname
  */
 export function buildSafeListDirScript(
   dirPath: string,
   includeHidden = false
 ): string {
   const safeDir = posixSingleQuote(dirPath);
-  const hiddenFilter = includeHidden ? "" : "case \"$base\" in .*) continue ;; esac";
-  return `TARGET=${safeDir}
-if [ ! -d "$TARGET" ]; then exit 0; fi
-find "$TARGET" -mindepth 1 -maxdepth 1 -print 2>/dev/null | while IFS= read -r full; do
-  base=$(basename "$full")
-  ${hiddenFilter}
-  if [ -L "$full" ]; then
-    if [ -d "$full" ]; then ftype="dir"; else ftype="symlink"; fi
-  elif [ -d "$full" ]; then
-    ftype="dir"
-  else
-    ftype="file"
-  fi
-  meta=$(stat -c '%s\t%Y\t%A' "$full" 2>/dev/null || printf '0\t0\t----------')
-  printf '%s\t%s\t%s\n' "$ftype" "$meta" "$base"
-done
+  const shoptFlags = includeHidden ? "nullglob dotglob" : "nullglob";
+  return `cd ${safeDir} 2>/dev/null || exit 0
+shopt -s ${shoptFlags}
+set -- *
+[ $# -gt 0 ] && LC_ALL=C stat -c $'%F\\t%s\\t%Y\\t%A\\t%n' -- "$@" 2>/dev/null || true
 `;
 }
 
@@ -487,7 +482,10 @@ mv -- ${safeTarget} "$dest"
  */
 export function buildGetTerminalCwdScript(username: string): string {
   const safeUser = posixSingleQuote(username.trim());
-  return `PID=$(ps -t ttyS0 -o pid=,comm=,user= 2>/dev/null | awk -v u=${safeUser} '$2=="bash" && $3==u {p=$1} END {print p}')
+  return `PID=$(ps -t ttyS0 -o pid=,comm=,user= 2>/dev/null | awk -v u=${safeUser} '($2=="bash"||$2=="-bash") && $3==u {p=$1} END {print p}')
+if [ -z "$PID" ]; then
+  PID=$(ps -t ttyS0 -o pid=,comm= 2>/dev/null | awk '$2=="bash"||$2=="-bash" {p=$1} END {print p}')
+fi
 if [ -n "$PID" ] && [ -L "/proc/$PID/cwd" ]; then
   readlink -f "/proc/$PID/cwd" 2>/dev/null || true
 fi

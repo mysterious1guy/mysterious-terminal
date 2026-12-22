@@ -1,0 +1,193 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <!-- Deep luminous midnight-aurora sky (Mode Sombre — rich & atmospheric, never flat black) -->
+    <linearGradient id="nightSky" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#091933" />
+      <stop offset="38%" stop-color="#0f294a" />
+      <stop offset="72%" stop-color="#0b1f3a" />
+      <stop offset="100%" stop-color="#17193f" />
+    </linearGradient>
+
+    <!-- Luminous aurora radial blooms -->
+    <radialGradient id="nightEmerald" cx="24%" cy="66%" r="56%">
+      <stop offset="0%" stop-color="#14b8a6" stop-opacity="0.56" />
+      <stop offset="48%" stop-color="#0d9488" stop-opacity="0.26" />
+      <stop offset="100%" stop-color="#0b1f3a" stop-opacity="0" />
+    </radialGradient>
+
+    <radialGradient id="nightSapphire" cx="76%" cy="26%" r="54%">
+      <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.48" />
+      <stop offset="50%" stop-color="#2563eb" stop-opacity="0.24" />
+      <stop offset="100%" stop-color="#091933" stop-opacity="0" />
+    </radialGradient>
+
+    <radialGradient id="nightViolet" cx="84%" cy="80%" r="48%">
+      <stop offset="0%" stop-color="#8b5cf6" stop-opacity="0.42" />
+      <stop offset="56%" stop-color="#4f46e5" stop-opacity="0.18" />
+      <stop offset="100%" stop-color="#17193f" stop-opacity="0" />
+    </radialGradient>
+
+    <radialGradient id="nightMintTop" cx="46%" cy="14%" r="44%">
+      <stop offset="0%" stop-color="#2dd4bf" stop-opacity="0.28" />
+      <stop offset="100%" stop-color="#091933" stop-opacity="0" />
+    </radialGradient>
+
+    <!-- Flowing glass ribbons -->
+    <linearGradient id="nightWave1" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#065f46" stop-opacity="0.68" />
+      <stop offset="36%" stop-color="#0d9488" stop-opacity="0.62" />
+      <stop offset="70%" stop-color="#0284c7" stop-opacity="0.56" />
+      <stop offset="100%" stop-color="#38bdf8" stop-opacity="0.38" />
+    </linearGradient>
+
+    <linearGradient id="nightWave2" x1="0%" y1="80%" x2="100%" y2="20%">
+      <stop offset="0%" stop-color="#0f766e" stop-opacity="0.62" />
+      <stop offset="42%" stop-color="#10b981" stop-opacity="0.5" />
+      <stop offset="76%" stop-color="#3b82f6" stop-opacity="0.54" />
+      <stop offset="100%" stop-color="#7c3aed" stop-opacity="0.46" />
+    </linearGradient>
+
+    <linearGradient id="nightWave3" x1="15%" y1="100%" x2="90%" y2="10%">
+      <stop offset="0%" stop-color="#082f49" stop-opacity="0.76" />
+      <stop offset="45%" stop-color="#0369a1" stop-opacity="0.56" />
+      <stop offset="82%" stop-color="#1d4ed8" stop-opacity="0.44" />
+      <stop offset="100%" stop-color="#4338ca" stop-opacity="0.52" />
+    </linearGradient>
+
+    <linearGradient id="nightWave4" x1="0%" y1="50%" x2="100%" y2="50%">
+      <stop offset="0%" stop-color="#064e3b" stop-opacity="0.78" />
+      <stop offset="50%" stop-color="#0c4a6e" stop-opacity="0.72" />
+      <stop offset="100%" stop-color="#1e1b4b" stop-opacity="0.82" />
+    </linearGradient>
+
+    <linearGradient id="nightEdgeCyan" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#5eead4" stop-opacity="0.08" />
+      <stop offset="30%" stop-color="#5eead4" stop-opacity="0.65" />
+      <stop offset="68%" stop-color="#7dd3fc" stop-opacity="0.75" />
+      <stop offset="100%" stop-color="#c4b5fd" stop-opacity="0.16" />
+    </linearGradient>
+
+    <linearGradient id="nightEdgeEmerald" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#34d399" stop-opacity="0.12" />
+      <stop offset="40%" stop-color="#6ee7b7" stop-opacity="0.58" />
+      <stop offset="80%" stop-color="#38bdf8" stop-opacity="0.48" />
+      <stop offset="100%" stop-color="#a78bfa" stop-opacity="0.1" />
+    </linearGradient>
+
+    <linearGradient id="nightFacetA" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#67e8f9" stop-opacity="0.16" />
+      <stop offset="100%" stop-color="#0ea5e9" stop-opacity="0.01" />
+    </linearGradient>
+    <linearGradient id="nightFacetB" x1="100%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#34d399" stop-opacity="0.14" />
+      <stop offset="100%" stop-color="#0d9488" stop-opacity="0.01" />
+    </linearGradient>
+
+    <radialGradient id="nightVignette" cx="50%" cy="48%" r="74%">
+      <stop offset="62%" stop-color="#020617" stop-opacity="0" />
+      <stop offset="100%" stop-color="#020617" stop-opacity="0.36" />
+    </radialGradient>
+
+    <filter id="nightSoftGlow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="42" />
+    </filter>
+    <filter id="nightSubtleGlow" x="-10%" y="-10%" width="120%" height="120%">
+      <feGaussianBlur stdDeviation="12" />
+    </filter>
+  </defs>
+
+  <rect width="1920" height="1080" fill="url(#nightSky)" />
+  <rect width="1920" height="1080" fill="url(#nightEmerald)" />
+  <rect width="1920" height="1080" fill="url(#nightSapphire)" />
+  <rect width="1920" height="1080" fill="url(#nightViolet)" />
+  <rect width="1920" height="1080" fill="url(#nightMintTop)" />
+
+  <g opacity="0.72">
+    <polygon points="0,0 560,0 240,420 0,260" fill="url(#nightFacetA)" />
+    <polygon points="560,0 1080,0 740,340 240,420" fill="url(#nightFacetB)" />
+    <polygon points="1920,0 1920,460 1440,260 1560,0" fill="url(#nightFacetA)" />
+    <polygon points="1440,260 1920,460 1620,760 1180,540" fill="url(#nightFacetB)" />
+  </g>
+
+  <path
+    d="M -120 760 C 320 520, 620 260, 1080 390 C 1460 498, 1700 220, 2060 120 L 2060 460 C 1680 560, 1380 760, 960 660 C 560 565, 240 840, -120 960 Z"
+    fill="url(#nightWave1)"
+    filter="url(#nightSoftGlow)"
+    opacity="0.76"
+  />
+
+  <path
+    d="M -80 680 C 260 440, 640 310, 1060 430 C 1440 538, 1690 290, 2020 180 L 2020 1120 L -80 1120 Z"
+    fill="url(#nightWave1)"
+    opacity="0.8"
+  />
+  <path
+    d="M -80 680 C 260 440, 640 310, 1060 430 C 1440 538, 1690 290, 2020 180"
+    fill="none"
+    stroke="url(#nightEdgeCyan)"
+    stroke-width="2.6"
+    filter="url(#nightSubtleGlow)"
+  />
+  <path
+    d="M -80 680 C 260 440, 640 310, 1060 430 C 1440 538, 1690 290, 2020 180"
+    fill="none"
+    stroke="url(#nightEdgeCyan)"
+    stroke-width="1.5"
+  />
+
+  <path
+    d="M -80 860 C 320 620, 740 720, 1180 520 C 1510 370, 1740 430, 2020 330 L 2020 1120 L -80 1120 Z"
+    fill="url(#nightWave2)"
+    opacity="0.76"
+  />
+  <path
+    d="M -80 860 C 320 620, 740 720, 1180 520 C 1510 370, 1740 430, 2020 330"
+    fill="none"
+    stroke="url(#nightEdgeEmerald)"
+    stroke-width="2.2"
+    filter="url(#nightSubtleGlow)"
+  />
+  <path
+    d="M -80 860 C 320 620, 740 720, 1180 520 C 1510 370, 1740 430, 2020 330"
+    fill="none"
+    stroke="url(#nightEdgeEmerald)"
+    stroke-width="1.3"
+  />
+
+  <path
+    d="M -80 960 C 360 790, 690 880, 1120 710 C 1480 568, 1720 650, 2020 560 L 2020 1120 L -80 1120 Z"
+    fill="url(#nightWave3)"
+    opacity="0.84"
+  />
+  <path
+    d="M -80 960 C 360 790, 690 880, 1120 710 C 1480 568, 1720 650, 2020 560"
+    fill="none"
+    stroke="url(#nightEdgeCyan)"
+    stroke-width="1.1"
+    opacity="0.7"
+  />
+
+  <path
+    d="M -80 1040 C 440 900, 960 980, 1420 845 C 1660 775, 1840 820, 2020 780 L 2020 1120 L -80 1120 Z"
+    fill="url(#nightWave4)"
+    opacity="0.9"
+  />
+
+  <g fill="#e0f2fe">
+    <circle cx="190" cy="145" r="1.4" opacity="0.52" />
+    <circle cx="345" cy="92" r="1.1" opacity="0.4" />
+    <circle cx="512" cy="188" r="1.6" opacity="0.45" />
+    <circle cx="678" cy="112" r="1.0" opacity="0.35" />
+    <circle cx="842" cy="164" r="1.8" opacity="0.55" />
+    <circle cx="988" cy="84" r="1.2" opacity="0.4" />
+    <circle cx="1165" cy="142" r="1.5" opacity="0.5" />
+    <circle cx="1324" cy="96" r="1.1" opacity="0.38" />
+    <circle cx="1496" cy="176" r="1.7" opacity="0.55" />
+    <circle cx="1682" cy="118" r="1.3" opacity="0.46" />
+    <circle cx="1814" cy="210" r="1.2" opacity="0.38" />
+    <circle cx="274" cy="285" r="1.1" opacity="0.34" />
+    <circle cx="1235" cy="248" r="1.3" opacity="0.38" />
+  </g>
+
+  <rect width="1920" height="1080" fill="url(#nightVignette)" />
+</svg>

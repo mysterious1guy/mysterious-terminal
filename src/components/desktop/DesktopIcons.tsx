@@ -105,6 +105,50 @@ export function DockTerminalIcon({ className = "w-11 h-11" }: { className?: stri
 }
 
 /**
+ * Icône Dock "Paramètres" (engrenage métallique sombre arrondi, style GNOME/WhiteSur)
+ */
+export function DockSettingsIcon({ className = "w-11 h-11" }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 64 64"
+      fill="none"
+      xmlns="http://www.w3.org/2000/svg"
+      className={className}
+      aria-hidden="true"
+    >
+      <defs>
+        <linearGradient id="dockSetBg" x1="8" y1="6" x2="56" y2="58" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#64748b" />
+          <stop offset="50%" stopColor="#334155" />
+          <stop offset="100%" stopColor="#1e293b" />
+        </linearGradient>
+        <linearGradient id="dockSetGear" x1="18" y1="16" x2="46" y2="48" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#f8fafc" />
+          <stop offset="100%" stopColor="#cbd5e1" />
+        </linearGradient>
+      </defs>
+      <rect
+        x="6"
+        y="6"
+        width="52"
+        height="52"
+        rx="13"
+        fill="url(#dockSetBg)"
+        stroke="white"
+        strokeOpacity="0.22"
+        strokeWidth="1.5"
+      />
+      <circle cx="32" cy="32" r="20" fill="#0f172a" fillOpacity="0.45" />
+      <path
+        d="M35.2 15.6L36.5 19.7C37.8 20.2 39 20.9 40.1 21.8L44.2 20.5L47.4 26L44.1 28.8C44.3 29.9 44.4 30.9 44.4 32C44.4 33.1 44.3 34.1 44.1 35.2L47.4 38L44.2 43.5L40.1 42.2C39 43.1 37.8 43.8 36.5 44.3L35.2 48.4H28.8L27.5 44.3C26.2 43.8 25 43.1 23.9 42.2L19.8 43.5L16.6 38L19.9 35.2C19.7 34.1 19.6 33.1 19.6 32C19.6 30.9 19.7 29.9 19.9 28.8L16.6 26L19.8 20.5L23.9 21.8C25 20.9 26.2 20.2 27.5 19.7L28.8 15.6H35.2Z"
+        fill="url(#dockSetGear)"
+      />
+      <circle cx="32" cy="32" r="6.2" fill="#1e293b" stroke="#94a3b8" strokeWidth="1.4" />
+    </svg>
+  );
+}
+
+/**
  * Icône de dossier bleu ciel dans le gestionnaire de fichiers,
  * avec glyphe intégré pour les dossiers XDG français (Bureau, Documents, Images, etc.)
  */

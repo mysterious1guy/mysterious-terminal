@@ -729,7 +729,7 @@ class OPFSStorageManager {
       hostname: info.hostname.trim(),
       updatedAt: new Date().toISOString(),
       stateSizeBytes: stateBuffer.byteLength,
-      version: 2,
+      version: 3,
     };
     await this.writeJson(STORAGE_FILES.userSessionMeta, metadata);
     void this.requestPersistence();
