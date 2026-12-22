@@ -49,8 +49,12 @@ interface SettingsDrawerProps {
   lastSavedAt: string | null;
   isSavingSession: boolean;
   onHotUpdateUsername: (nextUsername: string) => Promise<HotUpdateResult>;
-  onHotUpdateHostname: (nextHostname: string) => Promise<HotUpdateResult>;
+  onHotUpdateHostname: (
+    nextHostname: string,
+    options?: { reloadShell?: boolean }
+  ) => Promise<HotUpdateResult>;
   onHotUpdatePasswords: (params: {
+    username?: string;
     userPassword?: string;
     rootPassword?: string;
   }) => Promise<HotUpdateResult>;
@@ -132,9 +136,11 @@ export function SettingsDrawer({
   const vmReady = vmStatus === "ready";
 
   useEffect(() => {
-    setUsernameInput(currentUsername);
-    setHostnameInput(currentHostname);
-  }, [currentUsername, currentHostname]);
+    if (!profileBusy) {
+      setUsernameInput(currentUsername);
+      setHostnameInput(currentHostname);
+    }
+  }, [currentUsername, currentHostname, profileBusy]);
 
   useEffect(() => {
     setRelayInput(currentRelayUrl);
@@ -204,21 +210,32 @@ export function SettingsDrawer({
     const messages: string[] = [];
     let allOk = true;
 
+    const willChangeUser = trimmedUser !== currentUsername;
+    let effectiveUsername = currentUsername;
+
     try {
       if (trimmedHost !== currentHostname) {
-        const res = await onHotUpdateHostname(trimmedHost);
+        const res = await onHotUpdateHostname(trimmedHost, {
+          // Si on change aussi l'utilisateur juste après, le switch su - rechargera déjà le shell
+          reloadShell: !willChangeUser,
+        });
         messages.push(res.message);
         if (!res.ok) allOk = false;
       }
 
-      if (trimmedUser !== currentUsername) {
+      if (willChangeUser) {
         const res = await onHotUpdateUsername(trimmedUser);
         messages.push(res.message);
-        if (!res.ok) allOk = false;
+        if (res.ok) {
+          effectiveUsername = trimmedUser;
+        } else {
+          allOk = false;
+        }
       }
 
       if (newUserPassword || newRootPassword) {
         const res = await onHotUpdatePasswords({
+          username: effectiveUsername,
           userPassword: newUserPassword || undefined,
           rootPassword: newRootPassword || undefined,
         });

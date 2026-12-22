@@ -991,14 +991,22 @@ export class V86DebianController {
   /**
    * Met à jour le hostname à chaud dans Debian (sans fermer le terminal).
    */
-  public async updateHostnameHot(newHostname: string): Promise<HotUpdateResult> {
-    const ok = await this.sendControlScript(buildHotHostnameScript(newHostname));
+  public async updateHostnameHot(
+    newHostname: string,
+    options?: { reloadShell?: boolean }
+  ): Promise<HotUpdateResult> {
+    const ok = await this.sendControlScript(
+      buildHotHostnameScript(newHostname),
+      20_000
+    );
     if (ok) {
       if (this.credentials) {
         this.credentials.hostname = newHostname.trim();
       }
-      // Rafraîchit le prompt bash interactif pour afficher le nouveau hostname immédiatement
-      this.emulator?.serial0_send("\x0c");
+      // Recharge bash in-place (en conservant $PWD) afin que \h relise immédiatement le nouveau hostname
+      if (options?.reloadShell !== false) {
+        this.emulator?.serial0_send(" clear && exec bash -l\n");
+      }
       return {
         ok: true,
         channel: "ttyS1",
@@ -1021,7 +1029,10 @@ export class V86DebianController {
     userPassword?: string;
     rootPassword?: string;
   }): Promise<HotUpdateResult> {
-    const ok = await this.sendControlScript(buildHotPasswordScript(params));
+    const ok = await this.sendControlScript(
+      buildHotPasswordScript(params),
+      25_000
+    );
     if (ok) {
       if (this.credentials) {
         if (params.userPassword) {
@@ -1064,25 +1075,24 @@ export class V86DebianController {
 
     const ok = await this.sendControlScript(
       buildHotUsernamePrepareScript(cleanOld, cleanNew),
-      12_000
+      45_000
     );
     if (ok) {
       if (this.credentials) {
         this.credentials.username = cleanNew;
       }
-      // Bascule immédiate et propre de la session active vers le nouvel utilisateur
+      // Bascule immédiate et propre de la session active vers le nouvel utilisateur (sans laisser la commande à l'écran)
       this.emulator?.serial0_send(
-        ` exec sudo "$(command -v su || echo /bin/su)" - ${posixSingleQuote(cleanNew)}\n`
+        ` clear && exec sudo -n "$(command -v su || echo /bin/su)" - ${posixSingleQuote(cleanNew)}\n`
       );
       setTimeout(() => {
         if (!this.destroyed) {
           void this.sendControlScript(
             buildHotUsernameCleanupScript(cleanOld),
-            8_000
+            15_000
           );
-          this.emulator?.serial0_send("\x0c");
         }
-      }, 1800);
+      }, 4500);
       return {
         ok: true,
         channel: "ttyS1",
@@ -1093,7 +1103,7 @@ export class V86DebianController {
       ok: false,
       channel: "ttyS1",
       message:
-        "Le renommage à chaud a échoué (l'utilisateur cible existe déjà ou la VM Debian n'est pas encore prête).",
+        "Le renommage à chaud a échoué (nom réservé système ou VM Debian temporairement occupée — réessayez dans quelques secondes).",
     };
   }
 

@@ -778,7 +778,10 @@ export default function TerminalWorkspaceClient() {
   );
 
   const handleHotUpdateHostname = useCallback(
-    async (nextHostname: string): Promise<HotUpdateResult> => {
+    async (
+      nextHostname: string,
+      options?: { reloadShell?: boolean }
+    ): Promise<HotUpdateResult> => {
       if (!controllerRef.current) {
         return {
           ok: false,
@@ -786,7 +789,10 @@ export default function TerminalWorkspaceClient() {
           message: "VM Debian non démarrée.",
         };
       }
-      const res = await controllerRef.current.updateHostnameHot(nextHostname);
+      const res = await controllerRef.current.updateHostnameHot(
+        nextHostname,
+        options
+      );
       if (res.ok) {
         setCredentials((prev) => ({ ...prev, hostname: nextHostname }));
         saveUserPreferences({ hostname: nextHostname });
@@ -799,6 +805,7 @@ export default function TerminalWorkspaceClient() {
 
   const handleHotUpdatePasswords = useCallback(
     async (params: {
+      username?: string;
       userPassword?: string;
       rootPassword?: string;
     }): Promise<HotUpdateResult> => {
@@ -810,7 +817,7 @@ export default function TerminalWorkspaceClient() {
         };
       }
       const res = await controllerRef.current.updatePasswordsHot({
-        username: credentials.username,
+        username: params.username ?? credentials.username,
         userPassword: params.userPassword,
         rootPassword: params.rootPassword,
       });

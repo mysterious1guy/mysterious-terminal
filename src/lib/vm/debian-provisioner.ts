@@ -265,19 +265,28 @@ export function buildHotUsernamePrepareScript(
 OLD_U=${safeOld}
 NEW_U=${safeNew}
 if [ "$OLD_U" = "$NEW_U" ]; then exit 0; fi
-if id -u "$NEW_U" >/dev/null 2>&1; then exit 1; fi
 
-# 1. Crée le nouvel utilisateur Debian avec groupe sudo
-useradd -m -s /bin/bash "$NEW_U"
+# Empêche d'écraser un compte système réservé (uid < 1000, ex: root, bin, daemon)
+if id -u "$NEW_U" >/dev/null 2>&1; then
+  EXISTING_UID=$(id -u "$NEW_U")
+  if [ "$EXISTING_UID" -lt 1000 ]; then
+    exit 1
+  fi
+else
+  # 1. Crée le nouvel utilisateur Debian avec groupe sudo
+  useradd -m -s /bin/bash "$NEW_U"
+fi
+
 if getent group sudo >/dev/null 2>&1; then
   usermod -aG sudo "$NEW_U" 2>/dev/null || true
 fi
 
-# 2. Copie l'intégralité du répertoire personnel
-if [ -d "/home/$OLD_U" ]; then
+# 2. Copie l'intégralité du répertoire personnel (sans bloquer si identique)
+mkdir -p "/home/$NEW_U"
+if [ -d "/home/$OLD_U" ] && [ "/home/$OLD_U" != "/home/$NEW_U" ]; then
   cp -a "/home/$OLD_U/." "/home/$NEW_U/" 2>/dev/null || true
-  chown -R "$NEW_U:$NEW_U" "/home/$NEW_U"
 fi
+chown -R "$NEW_U:$NEW_U" "/home/$NEW_U" 2>/dev/null || true
 
 # 3. Préserve le hash de mot de passe réel depuis /etc/shadow (chpasswd -e)
 OLD_HASH=$(awk -F: -v u="$OLD_U" '$1==u {print $2; exit}' /etc/shadow)
@@ -285,14 +294,14 @@ if [ -n "$OLD_HASH" ] && [ "$OLD_HASH" != "!" ] && [ "$OLD_HASH" != "*" ]; then
   printf '%s:%s\\n' "$NEW_U" "$OLD_HASH" | chpasswd -e
 fi
 
-# 4. Met à jour autologin ttyS0 vers le nouvel utilisateur (sécurité exit)
+# 4. Met à jour autologin ttyS0 vers le nouvel utilisateur (daemon-reload en arrière-plan)
 mkdir -p /etc/systemd/system/serial-getty@ttyS0.service.d
 cat <<EOF_GETTY > /etc/systemd/system/serial-getty@ttyS0.service.d/autologin.conf
 [Service]
 ExecStart=
 ExecStart=-/sbin/agetty --autologin $NEW_U --noclear %I 115200,38400,9600 vt220
 EOF_GETTY
-systemctl daemon-reload >/dev/null 2>&1 || true
+(systemctl daemon-reload >/dev/null 2>&1 &)
 
 # 5. Autorisation ponctuelle pour basculer la session active vers le nouvel utilisateur
 if [ -d /etc/sudoers.d ]; then
@@ -306,7 +315,7 @@ export function buildHotUsernameCleanupScript(oldUsername: string): string {
   const safeOld = posixSingleQuote(oldUsername.trim());
   return `rm -f /etc/sudoers.d/99-mt-switch
 OLD_U=${safeOld}
-if id -u "$OLD_U" >/dev/null 2>&1; then
+if [ "$OLD_U" != "root" ] && id -u "$OLD_U" >/dev/null 2>&1; then
   userdel -r "$OLD_U" >/dev/null 2>&1 || true
 fi
 `;
