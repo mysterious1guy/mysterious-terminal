@@ -305,7 +305,9 @@ fi
 export function buildHotResizeScript(geometry: TerminalGeometry): string {
   const cols = Math.max(40, Math.min(300, Math.round(geometry.cols || 100)));
   const rows = Math.max(12, Math.min(120, Math.round(geometry.rows || 30)));
-  return `stty -F /dev/ttyS0 rows ${rows} cols ${cols} 2>/dev/null || true\n`;
+  return `stty -F /dev/ttyS0 rows ${rows} cols ${cols} 2>/dev/null || true
+for p in $(ps -t ttyS0 -o pid= 2>/dev/null); do kill -WINCH "$p" 2>/dev/null || true; done
+`;
 }
 
 /**

@@ -310,11 +310,26 @@ export function DebianTerminalView({
     }
   }, [fontSize]);
 
-  // Donne automatiquement le focus au terminal dès que Debian est prêt
+  // Donne automatiquement le focus et recale les dimensions exactes dès que la fenêtre flottante est prête
   useEffect(() => {
     if (status === "ready") {
-      fitAddonRef.current?.fit();
-      terminalRef.current?.focus();
+      const syncNow = () => {
+        try {
+          fitAddonRef.current?.fit();
+          if (terminalRef.current) {
+            onResizeRef.current({
+              cols: terminalRef.current.cols,
+              rows: terminalRef.current.rows,
+            });
+          }
+          terminalRef.current?.focus();
+        } catch {
+          // Ignore transient layout measurements
+        }
+      };
+      syncNow();
+      const t = window.setTimeout(syncNow, 220);
+      return () => window.clearTimeout(t);
     }
   }, [status]);
 
@@ -330,19 +345,23 @@ export function DebianTerminalView({
       className="relative flex-1 w-full h-full min-h-0 overflow-hidden"
       style={{ backgroundColor: terminalBg }}
     >
-      {/* Conteneur xterm.js plein écran (inactif tant que le prompt utilisateur n'est pas prêt) */}
+      {/* Conteneur xterm.js : marge sur le parent, 0 padding sur containerRef pour un calcul FitAddon exact au pixel près */}
       <div
-        ref={containerRef}
         onClick={() => {
           if (status === "ready") {
             terminalRef.current?.focus();
           }
         }}
-        className={`w-full h-full p-2 sm:p-3 ${
+        className={`w-full h-full p-2.5 ${
           status === "ready" ? "" : "pointer-events-none select-none"
         }`}
-        aria-label="Terminal Linux Debian 12"
-      />
+      >
+        <div
+          ref={containerRef}
+          className="w-full h-full overflow-hidden"
+          aria-label="Terminal Linux Debian 12"
+        />
+      </div>
 
       {/* Toast discret copier/coller */}
       {clipboardNotice && (
