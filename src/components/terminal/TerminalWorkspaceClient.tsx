@@ -721,14 +721,39 @@ export default function TerminalWorkspaceClient() {
   );
 
   const handleRestart = useCallback(() => {
+    const effectiveImageUrl =
+      initialIntent.customImageUrl || runtimeConfig.debianImageUrl;
+    const effectiveStateUrl =
+      initialIntent.customStateUrl || runtimeConfig.debianStateUrl;
+
+    setBootLogs("");
+    terminalHandleRef.current?.reset();
+
+    // Si un snapshot rapide est configuré (ou en mémoire), redémarre proprement
+    // depuis le snapshot en cache OPFS plutôt qu'un reboot BIOS/GRUB à froid.
+    if (effectiveStateUrl || bootMediaRef.current?.stateBuffer) {
+      void hydrateFromOpfsAndBoot({
+        imageUrl: effectiveImageUrl,
+        stateUrl: effectiveStateUrl,
+        resumeSavedSession: false,
+      });
+      return;
+    }
+
     if (controllerRef.current && status === "ready") {
-      setBootLogs("");
-      terminalHandleRef.current?.reset();
       controllerRef.current.restart();
     } else if (bootMediaRef.current) {
       void startVM(bootMediaRef.current);
     }
-  }, [startVM, status]);
+  }, [
+    hydrateFromOpfsAndBoot,
+    initialIntent.customImageUrl,
+    initialIntent.customStateUrl,
+    runtimeConfig.debianImageUrl,
+    runtimeConfig.debianStateUrl,
+    startVM,
+    status,
+  ]);
 
   const handleSyncSize = useCallback(() => {
     const geom = terminalHandleRef.current?.getGeometry();
