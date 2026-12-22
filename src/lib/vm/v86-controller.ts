@@ -658,11 +658,37 @@ export class V86DebianController {
   }
 
   /**
+   * Envoie des octets sur /dev/ttyS1 par petits paquets (8 octets / 10 ms)
+   * pour ne jamais saturer le FIFO matériel de 16 octets de l'UART 16550A.
+   */
+  private sendSerial1Paced(bytes: Uint8Array): void {
+    let offset = 0;
+    const CHUNK = 8;
+    const step = () => {
+      if (this.destroyed || !this.emulator || offset >= bytes.length) return;
+      const slice = bytes.subarray(
+        offset,
+        Math.min(offset + CHUNK, bytes.length)
+      );
+      try {
+        this.emulator.serial_send_bytes(1, slice);
+      } catch {
+        return;
+      }
+      offset += CHUNK;
+      if (offset < bytes.length) {
+        setTimeout(step, 10);
+      }
+    };
+    step();
+  }
+
+  /**
    * Envoie une commande root silencieuse via le canal hors-bande /dev/ttyS1.
    */
   private sendControlScript(
     shellScript: string,
-    timeoutMs = 8000
+    timeoutMs = 12_000
   ): Promise<boolean> {
     return this.enqueueControlTask(() => {
       if (!this.emulator || this.destroyed) {
@@ -681,16 +707,7 @@ export class V86DebianController {
         }, timeoutMs);
 
         this.controlPendingResolvers.push({ resolve, timer });
-        try {
-          this.emulator?.serial_send_bytes(1, bytes);
-        } catch {
-          clearTimeout(timer);
-          const idx = this.controlPendingResolvers.findIndex(
-            (entry) => entry.resolve === resolve
-          );
-          if (idx !== -1) this.controlPendingResolvers.splice(idx, 1);
-          resolve(false);
-        }
+        this.sendSerial1Paced(bytes);
       });
     });
   }
@@ -700,7 +717,7 @@ export class V86DebianController {
    */
   private runControlQuery(
     shellScript: string,
-    timeoutMs = 10_000
+    timeoutMs = 15_000
   ): Promise<string | null> {
     return this.enqueueControlTask(() => {
       if (!this.emulator || this.destroyed || this.phase !== "revealed") {
@@ -718,13 +735,7 @@ export class V86DebianController {
         }, timeoutMs);
 
         this.queryPendingResolvers.set(qid, { resolve, timer });
-        try {
-          this.emulator?.serial_send_bytes(1, bytes);
-        } catch {
-          clearTimeout(timer);
-          this.queryPendingResolvers.delete(qid);
-          resolve(null);
-        }
+        this.sendSerial1Paced(bytes);
       });
     });
   }

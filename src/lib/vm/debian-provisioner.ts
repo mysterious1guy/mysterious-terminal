@@ -121,31 +121,37 @@ chmod 0644 /etc/profile.d/99-mysterious-tty.sh
 # 5. Agent de contrôle hors-bande sur /dev/ttyS1 (mises à jour à chaud + RPC Fichiers)
 if [ -c /dev/ttyS1 ]; then
   cat <<'EOF_AGENT' > /run/mt-agent.sh
-#!/bin/sh
-stty -F /dev/ttyS1 raw -echo 2>/dev/null || true
-while IFS= read -r line; do
-  case "$line" in
-    MTCMD:*)
-      payload="\${line#MTCMD:}"
-      if printf '%s' "$payload" | base64 -d | sh >/dev/null 2>&1; then
-        printf '${CONTROL_OK_MARKER}\\n' > /dev/ttyS1
-      else
-        printf '${CONTROL_ERR_MARKER}\\n' > /dev/ttyS1
-      fi
-      ;;
-    MTQRY:*)
-      rest="\${line#MTQRY:}"
-      qid="\${rest%%:*}"
-      payload="\${rest#*:}"
-      out=$(printf '%s' "$payload" | base64 -d | sh 2>/dev/null | base64 | tr -d '\\n\\r')
-      printf '${CONTROL_RES_PREFIX}%s:%s${CONTROL_RES_SUFFIX}\\n' "$qid" "$out" > /dev/ttyS1
-      ;;
-  esac
-done < /dev/ttyS1
+#!/bin/bash
+trap '' HUP INT TERM
+stty -F /dev/ttyS1 115200 raw -echo -echoe -echok -icrnl -onlcr -hupcl clocal 2>/dev/null || true
+exec 3<>/dev/ttyS1
+while true; do
+  if IFS= read -r line <&3; then
+    line="\${line%\$'\\r'}"
+    case "$line" in
+      *MTCMD:*)
+        payload="\${line#*MTCMD:}"
+        if printf '%s' "$payload" | base64 -d | sh >/dev/null 2>&1; then
+          printf '${CONTROL_OK_MARKER}\\n' >&3
+        else
+          printf '${CONTROL_ERR_MARKER}\\n' >&3
+        fi
+        ;;
+      *MTQRY:*)
+        rest="\${line#*MTQRY:}"
+        qid="\${rest%%:*}"
+        payload="\${rest#*:}"
+        out=$(printf '%s' "$payload" | base64 -d | sh 2>/dev/null | base64 -w 0 2>/dev/null || true)
+        printf '${CONTROL_RES_PREFIX}%s:%s${CONTROL_RES_SUFFIX}\\n' "$qid" "$out" >&3
+        ;;
+    esac
+  else
+    sleep 0.2
+  fi
+done
 EOF_AGENT
-  chmod 0700 /run/mt-agent.sh
-  pkill -f "/run/mt-agent.sh" >/dev/null 2>&1 || true
-  nohup /run/mt-agent.sh >/dev/null 2>&1 &
+  pkill -f "/bin/bash /run/mt-agent.sh" >/dev/null 2>&1 || true
+  (setsid /bin/bash /run/mt-agent.sh </dev/null >/dev/null 2>&1 &)
 fi
 
 # 6. Réseau non-bloquant (si interface virtio/ne2k présente)
@@ -194,7 +200,7 @@ export function buildSwitchToUserCommand(
  * Construit un payload d'agent hors-bande (`MTCMD:<base64>\n`) pour /dev/ttyS1.
  */
 export function buildControlChannelPacket(shellScript: string): string {
-  return `MTCMD:${encodeUtf8ToBase64(shellScript)}\n`;
+  return `\nMTCMD:${encodeUtf8ToBase64(shellScript)}\n`;
 }
 
 export function buildHotHostnameScript(newHostname: string): string {
@@ -291,7 +297,7 @@ export function buildControlQueryPacket(
   queryId: string,
   shellScript: string
 ): string {
-  return `MTQRY:${queryId}:${encodeUtf8ToBase64(shellScript)}\n`;
+  return `\nMTQRY:${queryId}:${encodeUtf8ToBase64(shellScript)}\n`;
 }
 
 /**
