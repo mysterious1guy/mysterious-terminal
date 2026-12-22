@@ -413,10 +413,10 @@ export default function TerminalWorkspaceClient() {
 
         await refreshOfflineReadiness();
 
-        // 1. Reprise d'une session utilisateur sauvegardée dans OPFS
+        // 1. Reprise d'une session utilisateur sauvegardée dans OPFS (version >= 2 avec agent Fichiers)
         if (params.resumeSavedSession) {
           const saved = await opfsStorage.loadUserSession();
-          if (saved) {
+          if (saved && saved.metadata.version >= 2) {
             const restoredCreds = {
               ...credentials,
               username: saved.metadata.username,
@@ -438,6 +438,12 @@ export default function TerminalWorkspaceClient() {
               params.overrideRelayType
             );
             return;
+          } else if (saved && saved.metadata.version < 2) {
+            await opfsStorage.clearSavedSession();
+            setLastSavedAt(null);
+            flashFeedback(
+              "Mise à jour du bureau Debian 12 — initialisation avec Fichiers synchronisé"
+            );
           }
         }
 
@@ -475,7 +481,7 @@ export default function TerminalWorkspaceClient() {
         setErrorMessage(msg);
       }
     },
-    [credentials, refreshOfflineReadiness, runtimeConfig, startVM]
+    [credentials, flashFeedback, refreshOfflineReadiness, runtimeConfig, startVM]
   );
 
   const handleTerminalMount = useCallback(

@@ -118,6 +118,15 @@ export TERM=xterm-256color
 EOF_PROF
 chmod 0644 /etc/profile.d/99-mysterious-tty.sh
 
+# 4b. Sécurité ttyS0 : remplace autologin root par l'utilisateur (évite que exit donne un shell root)
+mkdir -p /etc/systemd/system/serial-getty@ttyS0.service.d
+cat <<EOF_GETTY > /etc/systemd/system/serial-getty@ttyS0.service.d/autologin.conf
+[Service]
+ExecStart=
+ExecStart=-/sbin/agetty --autologin $MT_USER --noclear %I 115200,38400,9600 vt220
+EOF_GETTY
+systemctl daemon-reload >/dev/null 2>&1 || true
+
 # 5. Agent de contrôle hors-bande sur /dev/ttyS1 (mises à jour à chaud + RPC Fichiers)
 if [ -c /dev/ttyS1 ]; then
   cat <<'EOF_AGENT' > /run/mt-agent.sh
@@ -266,7 +275,16 @@ if [ -n "$OLD_HASH" ] && [ "$OLD_HASH" != "!" ] && [ "$OLD_HASH" != "*" ]; then
   printf '%s:%s\\n' "$NEW_U" "$OLD_HASH" | chpasswd -e
 fi
 
-# 4. Autorisation ponctuelle pour basculer la session active vers le nouvel utilisateur
+# 4. Met à jour autologin ttyS0 vers le nouvel utilisateur (sécurité exit)
+mkdir -p /etc/systemd/system/serial-getty@ttyS0.service.d
+cat <<EOF_GETTY > /etc/systemd/system/serial-getty@ttyS0.service.d/autologin.conf
+[Service]
+ExecStart=
+ExecStart=-/sbin/agetty --autologin $NEW_U --noclear %I 115200,38400,9600 vt220
+EOF_GETTY
+systemctl daemon-reload >/dev/null 2>&1 || true
+
+# 5. Autorisation ponctuelle pour basculer la session active vers le nouvel utilisateur
 if [ -d /etc/sudoers.d ]; then
   printf '%s ALL=(root) NOPASSWD: /usr/bin/su - %s, /bin/su - %s\\n' "$OLD_U" "$NEW_U" "$NEW_U" > /etc/sudoers.d/99-mt-switch
   chmod 0440 /etc/sudoers.d/99-mt-switch
