@@ -103,6 +103,8 @@ if ! grep -q "MT_DEBIAN_PROMPT" "$USER_HOME/.bashrc" 2>/dev/null; then
 export TERM=xterm-256color
 force_color_prompt=yes
 PS1='\\[\\033[01;32m\\]\\u@\\h\\[\\033[00m\\]:\\[\\033[01;34m\\]\\w\\[\\033[00m\\]\\$ '
+# Désactive bash-completion externe lent sur disque streaming (garde la complétion Tab native instantanée)
+shopt -u progcomp 2>/dev/null || true
 alias ls='ls --color=auto'
 alias grep='grep --color=auto'
 alias ll='ls -alF'
@@ -125,38 +127,34 @@ cat <<EOF_GETTY > /etc/systemd/system/serial-getty@ttyS0.service.d/autologin.con
 ExecStart=
 ExecStart=-/sbin/agetty --autologin $MT_USER --noclear %I 115200,38400,9600 vt220
 EOF_GETTY
-(systemctl daemon-reload >/dev/null 2>&1 &)
+(sleep 15; systemctl daemon-reload >/dev/null 2>&1) &
 
-# 5. Agent de contrôle hors-bande sur /dev/ttyS1 (mises à jour à chaud + RPC Fichiers)
+# 5. Agent de contrôle hors-bande sur /dev/ttyS1 (mode bloquant icanon : 0% CPU au repos)
 if [ -c /dev/ttyS1 ]; then
   cat <<'EOF_AGENT' > /run/mt-agent.sh
 #!/bin/bash
 trap '' HUP INT TERM
-stty -F /dev/ttyS1 115200 raw -echo -echoe -echok -icrnl -onlcr -hupcl clocal 2>/dev/null || true
+stty -F /dev/ttyS1 115200 icanon -echo -echoe -echok -icrnl -onlcr -hupcl clocal 2>/dev/null || true
 exec 3<>/dev/ttyS1
-while true; do
-  if IFS= read -r line <&3; then
-    line="\${line%\$'\\r'}"
-    case "$line" in
-      *MTCMD:*)
-        payload="\${line#*MTCMD:}"
-        if printf '%s' "$payload" | base64 -d | sh >/dev/null 2>&1; then
-          printf '${CONTROL_OK_MARKER}\\n' >&3
-        else
-          printf '${CONTROL_ERR_MARKER}\\n' >&3
-        fi
-        ;;
-      *MTQRY:*)
-        rest="\${line#*MTQRY:}"
-        qid="\${rest%%:*}"
-        payload="\${rest#*:}"
-        out=$(printf '%s' "$payload" | base64 -d | sh 2>/dev/null | base64 -w 0 2>/dev/null || true)
-        printf '${CONTROL_RES_PREFIX}%s:%s${CONTROL_RES_SUFFIX}\\n' "$qid" "$out" >&3
-        ;;
-    esac
-  else
-    sleep 0.2
-  fi
+while IFS= read -r line <&3; do
+  line="\${line%\$'\\r'}"
+  case "$line" in
+    *MTCMD:*)
+      payload="\${line#*MTCMD:}"
+      if printf '%s' "$payload" | base64 -d | sh >/dev/null 2>&1; then
+        printf '${CONTROL_OK_MARKER}\\n' >&3
+      else
+        printf '${CONTROL_ERR_MARKER}\\n' >&3
+      fi
+      ;;
+    *MTQRY:*)
+      rest="\${line#*MTQRY:}"
+      qid="\${rest%%:*}"
+      payload="\${rest#*:}"
+      out=$(printf '%s' "$payload" | base64 -d | sh 2>/dev/null | base64 -w 0 2>/dev/null || true)
+      printf '${CONTROL_RES_PREFIX}%s:%s${CONTROL_RES_SUFFIX}\\n' "$qid" "$out" >&3
+      ;;
+  esac
 done
 EOF_AGENT
   pkill -f "/bin/bash /run/mt-agent.sh" >/dev/null 2>&1 || true

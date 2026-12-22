@@ -140,6 +140,11 @@ export default function TerminalWorkspaceClient() {
   );
   const [filesRefreshToken, setFilesRefreshToken] = useState(0);
   const fsSyncTimerRef = useRef<number | null>(null);
+  const filesVisibleRef = useRef(false);
+
+  useEffect(() => {
+    filesVisibleRef.current = filesWin.open && !filesWin.minimized;
+  }, [filesWin.minimized, filesWin.open]);
 
   const handleZoomStep = useCallback((delta: number | "reset") => {
     setTerminalFontSize((prev) => {
@@ -781,14 +786,14 @@ export default function TerminalWorkspaceClient() {
   const handleUserInput = useCallback(
     (data: string) => {
       controllerRef.current?.sendInput(data);
-      // Dès que l'utilisateur valide une commande (Entrée), rafraîchit le gestionnaire de fichiers
-      if (data.includes("\r") || data.includes("\n")) {
+      // Ne rafraîchit Fichiers après Entrée QUE si la fenêtre Fichiers est réellement visible
+      if (filesVisibleRef.current && (data.includes("\r") || data.includes("\n"))) {
         if (fsSyncTimerRef.current) {
           window.clearTimeout(fsSyncTimerRef.current);
         }
         fsSyncTimerRef.current = window.setTimeout(() => {
           setFilesRefreshToken((n) => n + 1);
-        }, 550);
+        }, 650);
       }
     },
     []
