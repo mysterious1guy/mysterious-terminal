@@ -18,9 +18,11 @@ import {
   CONTROL_RES_SUFFIX,
   PROBE_READY_MARKER,
   PROVISION_OK_MARKER,
+  TERMINAL_EXIT_OSC,
   buildControlChannelPacket,
   buildControlQueryPacket,
   buildDeletePathScript,
+  buildEnsureExitHookScript,
   buildGetTerminalCwdScript,
   buildHotHostnameScript,
   buildHotPasswordScript,
@@ -46,6 +48,7 @@ export interface V86ControllerCallbacks {
   onBootLog?: (chunk: string) => void;
   onDownloadProgress?: (progress: AssetDownloadProgress) => void;
   onReady?: () => void;
+  onTerminalExit?: () => void;
   onError?: (message: string) => void;
 }
 
@@ -85,6 +88,10 @@ export class V86DebianController {
   private serial0ByteQueue: number[] = [];
   private serial0FlushTimer: ReturnType<typeof setTimeout> | null = null;
   private hiddenStreamBuffer = "";
+  private revealedTail = "";
+  private respawningShell = false;
+  private respawnBuffer = "";
+  private respawnTimeout: ReturnType<typeof setTimeout> | null = null;
 
   // Flux port série 1 (canal de contrôle hors-bande /dev/ttyS1)
   private serial1Decoder = new TextDecoder("utf-8", { fatal: false });
@@ -322,6 +329,12 @@ export class V86DebianController {
               if (!this.destroyed && this.emulator) {
                 this.syncTerminalSize(this.geometry);
                 this.emulator.serial0_send("\x0c");
+                if (this.credentials) {
+                  void this.sendControlScript(
+                    buildEnsureExitHookScript(this.credentials.username),
+                    10_000
+                  );
+                }
               }
             }, 350);
             return;
@@ -396,6 +409,19 @@ export class V86DebianController {
     if (!text) return;
 
     if (this.phase === "revealed") {
+      if (this.respawningShell) {
+        this.handleRespawningSerialOutput(text);
+        return;
+      }
+
+      const combined = this.revealedTail + text;
+      if (combined.includes(TERMINAL_EXIT_OSC)) {
+        this.revealedTail = "";
+        this.beginShellRespawn();
+        return;
+      }
+
+      this.revealedTail = combined.slice(-TERMINAL_EXIT_OSC.length);
       this.callbacks.onSerialOutput?.(text);
       return;
     }
@@ -525,6 +551,13 @@ export class V86DebianController {
       clearTimeout(this.provisionTimeout);
       this.provisionTimeout = null;
     }
+    if (this.respawnTimeout) {
+      clearTimeout(this.respawnTimeout);
+      this.respawnTimeout = null;
+    }
+    this.respawningShell = false;
+    this.respawnBuffer = "";
+    this.revealedTail = "";
 
     this.phase = "switching-to-user";
     this.hiddenStreamBuffer = "";
@@ -563,6 +596,69 @@ export class V86DebianController {
         this.emulator.serial0_send("\x0c");
       }
     }, 120);
+  }
+
+  private beginShellRespawn(): void {
+    if (this.destroyed) return;
+    this.respawningShell = true;
+    this.respawnBuffer = "";
+    if (this.respawnTimeout) {
+      clearTimeout(this.respawnTimeout);
+    }
+
+    // Ferme immédiatement la fenêtre Terminal (comme un vrai terminal Linux)
+    this.callbacks.onTerminalExit?.();
+
+    // Garde-fou : réactive la sortie si agetty met trop longtemps à redémarrer
+    this.respawnTimeout = setTimeout(() => {
+      if (!this.destroyed && this.respawningShell) {
+        this.finishShellRespawn();
+      }
+    }, 15_000);
+  }
+
+  private handleRespawningSerialOutput(text: string): void {
+    this.respawnBuffer += text;
+    if (this.respawnBuffer.length > 4096) {
+      this.respawnBuffer = this.respawnBuffer.slice(-4096);
+    }
+    if (!this.credentials) return;
+
+    const cleanTail = this.respawnBuffer
+      .slice(-600)
+      .replace(/\x1b\[[0-9;?]*[a-zA-Z]/g, "");
+    const escapedUser = this.credentials.username.replace(
+      /[.*+?^${}()|[\]\\]/g,
+      "\\$&"
+    );
+    const escapedHost = this.credentials.hostname.replace(
+      /[.*+?^${}()|[\]\\]/g,
+      "\\$&"
+    );
+    const userPromptRegex = new RegExp(
+      `(?:^|\\r?\\n)${escapedUser}@${escapedHost}[^\\n]*\\$\\s*$`
+    );
+
+    if (userPromptRegex.test(cleanTail)) {
+      this.finishShellRespawn();
+    }
+  }
+
+  private finishShellRespawn(): void {
+    if (this.respawnTimeout) {
+      clearTimeout(this.respawnTimeout);
+      this.respawnTimeout = null;
+    }
+    this.respawningShell = false;
+    this.respawnBuffer = "";
+    this.revealedTail = "";
+    void this.syncTerminalSize(this.geometry);
+    this.callbacks.onSerialOutput?.("\x1bc");
+    setTimeout(() => {
+      if (!this.destroyed && this.emulator && !this.respawningShell) {
+        this.emulator.serial0_send("\x0c");
+      }
+    }, 150);
   }
 
   private decodeBase64Utf8(b64: string): string {
@@ -644,7 +740,14 @@ export class V86DebianController {
    * Envoie des données brutes saisies ou collées dans xterm.js vers /dev/ttyS0.
    */
   public sendInput(data: string): void {
-    if (!this.emulator || this.destroyed || this.phase !== "revealed") return;
+    if (
+      !this.emulator ||
+      this.destroyed ||
+      this.phase !== "revealed" ||
+      this.respawningShell
+    ) {
+      return;
+    }
     this.emulator.serial0_send(data);
   }
 
@@ -1015,6 +1118,13 @@ export class V86DebianController {
       clearTimeout(this.provisionTimeout);
       this.provisionTimeout = null;
     }
+    if (this.respawnTimeout) {
+      clearTimeout(this.respawnTimeout);
+      this.respawnTimeout = null;
+    }
+    this.respawningShell = false;
+    this.respawnBuffer = "";
+    this.revealedTail = "";
     while (this.controlPendingResolvers.length > 0) {
       const pending = this.controlPendingResolvers.shift();
       if (pending) {

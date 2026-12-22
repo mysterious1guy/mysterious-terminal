@@ -318,6 +318,15 @@ export default function TerminalWorkspaceClient() {
           terminalHandleRef.current?.reset();
           terminalHandleRef.current?.focus();
         },
+        onTerminalExit: () => {
+          setTerminalWin((prev) => ({
+            ...prev,
+            open: false,
+            minimized: false,
+          }));
+          terminalHandleRef.current?.reset();
+          setFocusedApp((prev) => (prev === "terminal" ? "files" : prev));
+        },
         onError: (msg) => {
           setErrorMessage(msg);
         },
@@ -1048,8 +1057,11 @@ export default function TerminalWorkspaceClient() {
         </div>
       </header>
 
-      {/* Bureau graphique Debian personnalisé : fenêtres flottantes/plein écran + Dock */}
-      <main className="relative flex-1 min-h-0 overflow-hidden bg-[radial-gradient(ellipse_at_top,_#121d33_0%,_#080d17_55%,_#04060b_100%)]">
+      {/* Bureau graphique Debian personnalisé : fond d'écran + fenêtres flottantes/plein écran + Dock */}
+      <main
+        className="relative flex-1 min-h-0 overflow-hidden bg-[#0b1d3a] bg-cover bg-center bg-no-repeat"
+        style={{ backgroundImage: "url('/wallpapers/debian-emerald.svg')" }}
+      >
         {/* Fenêtre Terminal (montée en permanence pour ne jamais relancer la VM Debian) */}
         <DesktopWindow
           id="terminal"

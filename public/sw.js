@@ -7,9 +7,9 @@
  * Les images disque Debian lourdes (>50 Mo) et snapshots sont gérés dans OPFS.
  */
 
-const CACHE_VERSION = "mt-shell-v3";
+const CACHE_VERSION = "mt-shell-v4";
 const V86_CACHE = "mt-v86-runtime-v1";
-const RUNTIME_CACHE = "mt-runtime-v3";
+const RUNTIME_CACHE = "mt-runtime-v4";
 
 const PRECACHE_SHELL = [
   "/",
@@ -19,6 +19,7 @@ const PRECACHE_SHELL = [
   "/apple-touch-icon.png",
   "/icons/icon-192.png",
   "/icons/icon-512.png",
+  "/wallpapers/debian-emerald.svg",
 ];
 
 const PRECACHE_V86 = [
@@ -94,6 +95,7 @@ self.addEventListener("fetch", (event) => {
   if (
     url.pathname.startsWith("/_next/static/") ||
     url.pathname.startsWith("/icons/") ||
+    url.pathname.startsWith("/wallpapers/") ||
     url.pathname === "/favicon.svg" ||
     url.pathname === "/apple-touch-icon.png" ||
     url.pathname === "/manifest.json"

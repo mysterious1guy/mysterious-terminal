@@ -6,6 +6,7 @@ export const CONTROL_ERR_MARKER = "__MT_CTL_ERR__";
 export const CONTROL_RES_PREFIX = "__MT_RES__:";
 export const CONTROL_RES_SUFFIX = ":__MT_END__";
 export const PROBE_READY_MARKER = "__MT_SHELL_READY__";
+export const TERMINAL_EXIT_OSC = "\x1b]777;mt-term-exit\x07";
 
 /**
  * Encode une chaîne UTF-8 en Base64 sans dépendre de l'API Node Buffer,
@@ -112,6 +113,12 @@ alias la='ls -A'
 alias l='ls -CF'
 EOF_BASHRC
 fi
+cat <<'EOF_LOGOUT' > "$USER_HOME/.bash_logout"
+# MT_TERM_EXIT — Ferme la fenêtre du terminal lorsque le shell de connexion quitte
+if [ "$(tty 2>/dev/null)" = "/dev/ttyS0" ] && [ "\${SHLVL:-1}" -le 1 ]; then
+  printf '\\033]777;mt-%s\\007' 'term-exit'
+fi
+EOF_LOGOUT
 chown -R "$MT_USER:$MT_USER" "$USER_HOME" 2>/dev/null || true
 
 mkdir -p /etc/profile.d
@@ -127,7 +134,7 @@ cat <<EOF_GETTY > /etc/systemd/system/serial-getty@ttyS0.service.d/autologin.con
 ExecStart=
 ExecStart=-/sbin/agetty --autologin $MT_USER --noclear %I 115200,38400,9600 vt220
 EOF_GETTY
-(sleep 15; systemctl daemon-reload >/dev/null 2>&1) &
+(sleep 2; systemctl daemon-reload >/dev/null 2>&1) &
 
 # 5. Agent de contrôle hors-bande sur /dev/ttyS1 (mode bloquant icanon : 0% CPU au repos)
 if [ -c /dev/ttyS1 ]; then
@@ -305,6 +312,36 @@ export function buildHotResizeScript(geometry: TerminalGeometry): string {
   const rows = Math.max(12, Math.min(120, Math.round(geometry.rows || 30)));
   return `stty -F /dev/ttyS0 rows ${rows} cols ${cols} 2>/dev/null || true
 for p in $(ps -t ttyS0 -o pid= 2>/dev/null); do kill -WINCH "$p" 2>/dev/null || true; done
+`;
+}
+
+/**
+ * S'assure que le hook ~/.bash_logout (fermeture de fenêtre sur exit) et l'autologin
+ * utilisateur sur ttyS0 sont bien installés, y compris pour les sessions OPFS restaurées.
+ */
+export function buildEnsureExitHookScript(username: string): string {
+  const safeUser = posixSingleQuote(username.trim());
+  return `MT_USER=${safeUser}
+USER_HOME=$(getent passwd "$MT_USER" | cut -d: -f6)
+[ -n "$USER_HOME" ] || USER_HOME="/home/$MT_USER"
+if [ -d "$USER_HOME" ] && ! grep -q "MT_TERM_EXIT" "$USER_HOME/.bash_logout" 2>/dev/null; then
+  cat <<'EOF_LOGOUT' > "$USER_HOME/.bash_logout"
+# MT_TERM_EXIT — Ferme la fenêtre du terminal lorsque le shell de connexion quitte
+if [ "$(tty 2>/dev/null)" = "/dev/ttyS0" ] && [ "\${SHLVL:-1}" -le 1 ]; then
+  printf '\\033]777;mt-%s\\007' 'term-exit'
+fi
+EOF_LOGOUT
+  chown "$MT_USER:$MT_USER" "$USER_HOME/.bash_logout" 2>/dev/null || true
+fi
+mkdir -p /etc/systemd/system/serial-getty@ttyS0.service.d
+if ! grep -q -- "--autologin $MT_USER" /etc/systemd/system/serial-getty@ttyS0.service.d/autologin.conf 2>/dev/null; then
+  cat <<EOF_GETTY > /etc/systemd/system/serial-getty@ttyS0.service.d/autologin.conf
+[Service]
+ExecStart=
+ExecStart=-/sbin/agetty --autologin $MT_USER --noclear %I 115200,38400,9600 vt220
+EOF_GETTY
+  systemctl daemon-reload >/dev/null 2>&1 || true
+fi
 `;
 }
 
