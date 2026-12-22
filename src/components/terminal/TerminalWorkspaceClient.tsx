@@ -10,10 +10,12 @@ import {
   Loader2,
   Maximize2,
   Minimize2,
+  Moon,
   RotateCcw,
   Save,
   Settings,
   ShieldCheck,
+  Sun,
   Upload,
   Wifi,
   WifiOff,
@@ -136,6 +138,29 @@ export default function TerminalWorkspaceClient() {
   });
   const [focusedApp, setFocusedApp] = useState<"terminal" | "files">("terminal");
   const [terminalFontSize, setTerminalFontSize] = useState(14);
+  const [terminalThemeMode, setTerminalThemeMode] = useState<"dark" | "light">(() => {
+    if (typeof window !== "undefined") {
+      try {
+        const stored = window.localStorage.getItem("mt_terminal_theme_mode");
+        if (stored === "light" || stored === "dark") return stored;
+      } catch {
+        // Ignore storage errors
+      }
+    }
+    return "dark";
+  });
+
+  const handleToggleTerminalTheme = useCallback(() => {
+    setTerminalThemeMode((prev) => {
+      const next = prev === "dark" ? "light" : "dark";
+      try {
+        window.localStorage.setItem("mt_terminal_theme_mode", next);
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  }, []);
   const [filesCurrentPath, setFilesCurrentPath] = useState(
     `/home/${initialIntent.credentials.username}`
   );
@@ -1081,6 +1106,7 @@ export default function TerminalWorkspaceClient() {
           maximized={status !== "ready" ? true : terminalWin.maximized}
           hideChrome={status !== "ready"}
           keepMountedWhenClosed
+          appearance={terminalThemeMode}
           zIndex={status !== "ready" ? 30 : focusedApp === "terminal" ? 25 : 15}
           isFocused={focusedApp === "terminal"}
           initialBounds={{ x: 64, y: 24, width: 820, height: 480 }}
@@ -1101,7 +1127,13 @@ export default function TerminalWorkspaceClient() {
           }
           onBoundsChange={() => terminalHandleRef.current?.fit()}
           titlebarCenter={
-            <span className="font-terminal text-xs font-medium text-neutral-200 truncate">
+            <span
+              className={`font-terminal text-xs font-medium truncate ${
+                terminalThemeMode === "light"
+                  ? "text-slate-700"
+                  : "text-neutral-200"
+              }`}
+            >
               {credentials.username}@{credentials.hostname}: ~
             </span>
           }
@@ -1109,8 +1141,42 @@ export default function TerminalWorkspaceClient() {
             <div className="flex items-center gap-1">
               <button
                 type="button"
+                onClick={handleToggleTerminalTheme}
+                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] font-medium transition-colors cursor-pointer ${
+                  terminalThemeMode === "light"
+                    ? "hover:bg-slate-900/10 text-slate-700"
+                    : "hover:bg-white/10 text-amber-300"
+                }`}
+                title={
+                  terminalThemeMode === "dark"
+                    ? "Passer le terminal en mode clair"
+                    : "Passer le terminal en mode sombre"
+                }
+              >
+                {terminalThemeMode === "dark" ? (
+                  <Sun className="w-3.5 h-3.5" />
+                ) : (
+                  <Moon className="w-3.5 h-3.5" />
+                )}
+                <span className="hidden md:inline">
+                  {terminalThemeMode === "dark" ? "Clair" : "Sombre"}
+                </span>
+              </button>
+              <span
+                className={`h-3.5 w-px mx-0.5 ${
+                  terminalThemeMode === "light"
+                    ? "bg-slate-300"
+                    : "bg-white/15"
+                }`}
+              />
+              <button
+                type="button"
                 onClick={() => handleZoomStep(-1)}
-                className="p-1 rounded hover:bg-white/10 text-neutral-300 hover:text-white transition-colors cursor-pointer"
+                className={`p-1 rounded transition-colors cursor-pointer ${
+                  terminalThemeMode === "light"
+                    ? "hover:bg-slate-900/10 text-slate-600 hover:text-slate-900"
+                    : "hover:bg-white/10 text-neutral-300 hover:text-white"
+                }`}
                 title="Dézoomer le terminal (Ctrl -)"
               >
                 <ZoomOut className="w-3.5 h-3.5" />
@@ -1118,7 +1184,11 @@ export default function TerminalWorkspaceClient() {
               <button
                 type="button"
                 onClick={() => handleZoomStep("reset")}
-                className="px-1.5 py-0.5 rounded hover:bg-white/10 font-terminal text-[10px] text-neutral-300 hover:text-white transition-colors cursor-pointer"
+                className={`px-1.5 py-0.5 rounded font-terminal text-[10px] transition-colors cursor-pointer ${
+                  terminalThemeMode === "light"
+                    ? "hover:bg-slate-900/10 text-slate-700 hover:text-slate-900"
+                    : "hover:bg-white/10 text-neutral-300 hover:text-white"
+                }`}
                 title="Réinitialiser le zoom (Ctrl 0)"
               >
                 {Math.round((terminalFontSize / 14) * 100)}%
@@ -1126,19 +1196,33 @@ export default function TerminalWorkspaceClient() {
               <button
                 type="button"
                 onClick={() => handleZoomStep(1)}
-                className="p-1 rounded hover:bg-white/10 text-neutral-300 hover:text-white transition-colors cursor-pointer"
+                className={`p-1 rounded transition-colors cursor-pointer ${
+                  terminalThemeMode === "light"
+                    ? "hover:bg-slate-900/10 text-slate-600 hover:text-slate-900"
+                    : "hover:bg-white/10 text-neutral-300 hover:text-white"
+                }`}
                 title="Zoomer le terminal (Ctrl +)"
               >
                 <ZoomIn className="w-3.5 h-3.5" />
               </button>
-              <span className="h-3.5 w-px bg-white/15 mx-0.5" />
+              <span
+                className={`h-3.5 w-px mx-0.5 ${
+                  terminalThemeMode === "light"
+                    ? "bg-slate-300"
+                    : "bg-white/15"
+                }`}
+              />
               <button
                 type="button"
                 onClick={() => {
                   focusFilesWindow();
                   void handleSyncFilesFromTerminal();
                 }}
-                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-white/10 text-[11px] text-sky-300 transition-colors cursor-pointer"
+                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] transition-colors cursor-pointer ${
+                  terminalThemeMode === "light"
+                    ? "hover:bg-slate-900/10 text-sky-700 font-medium"
+                    : "hover:bg-white/10 text-sky-300"
+                }`}
                 title="Ouvrir le gestionnaire de fichiers dans le dossier courant du terminal"
               >
                 <FolderOpen className="w-3.5 h-3.5" />
@@ -1152,7 +1236,11 @@ export default function TerminalWorkspaceClient() {
                     maximized: !prev.maximized,
                   }))
                 }
-                className="p-1 rounded hover:bg-white/10 text-neutral-300 hover:text-white transition-colors cursor-pointer"
+                className={`p-1 rounded transition-colors cursor-pointer ${
+                  terminalThemeMode === "light"
+                    ? "hover:bg-slate-900/10 text-slate-600 hover:text-slate-900"
+                    : "hover:bg-white/10 text-neutral-300 hover:text-white"
+                }`}
                 title={
                   terminalWin.maximized
                     ? "Passer en fenêtre flottante"
@@ -1177,6 +1265,7 @@ export default function TerminalWorkspaceClient() {
             username={credentials.username}
             hostname={credentials.hostname}
             appTheme={theme}
+            terminalThemeMode={terminalThemeMode}
             keepDebianClassicBg={keepDebianClassicBg}
             fontSize={terminalFontSize}
             onZoomStep={handleZoomStep}

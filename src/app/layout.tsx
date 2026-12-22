@@ -92,8 +92,11 @@ export const metadata: Metadata = {
     statusBarStyle: "black-translucent",
   },
   keywords: [
+    "SIMPLE VM",
     "Debian 12",
     "Debian Bookworm",
+    "Debian 12 en ligne",
+    "machine virtuelle Linux navigateur",
     "Linux in browser",
     "Linux navigateur",
     "v86",
@@ -103,7 +106,15 @@ export const metadata: Metadata = {
     "PWA offline Linux",
     "TP Linux",
     "terminal open source",
+    "ESP Dakar",
   ],
+  ...(process.env.NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION
+    ? {
+        verification: {
+          google: process.env.NEXT_PUBLIC_GOOGLE_SITE_VERIFICATION,
+        },
+      }
+    : {}),
 };
 
 export const viewport: Viewport = {

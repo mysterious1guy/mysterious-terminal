@@ -25,6 +25,7 @@ interface DesktopWindowProps {
   titlebarCenter?: React.ReactNode;
   titlebarRight?: React.ReactNode;
   bodyClassName?: string;
+  appearance?: "dark" | "light";
   onFocus: () => void;
   onClose: () => void;
   onMinimize: () => void;
@@ -48,6 +49,7 @@ export function DesktopWindow({
   titlebarCenter,
   titlebarRight,
   bodyClassName = "",
+  appearance = "dark",
   onFocus,
   onClose,
   onMinimize,
@@ -190,32 +192,42 @@ export function DesktopWindow({
         zIndex,
       };
 
+  const isLight = appearance === "light";
+
   return (
     <div
       ref={windowRef}
       style={containerStyle}
       onMouseDown={onFocus}
-      className={`flex flex-col overflow-hidden transition-[opacity,transform,box-shadow] duration-150 ${
+      className={`flex flex-col overflow-hidden transition-[opacity,transform,box-shadow,background-color] duration-150 ${
         effectiveMaximized
           ? "rounded-none border-0"
-          : "rounded-xl border border-white/15 shadow-[0_24px_65px_rgba(0,0,0,0.62)]"
+          : isLight
+            ? "rounded-xl border border-slate-300/90 shadow-[0_24px_65px_rgba(15,23,42,0.32)]"
+            : "rounded-xl border border-white/15 shadow-[0_24px_65px_rgba(0,0,0,0.62)]"
       } ${
         isHidden
           ? "opacity-0 scale-95 pointer-events-none select-none"
           : "opacity-100 scale-100"
       } ${
-        isFocused && !effectiveMaximized ? "ring-1 ring-sky-400/35" : ""
-      } bg-[#181b22]`}
+        isFocused && !effectiveMaximized ? "ring-1 ring-sky-400/45" : ""
+      } ${isLight ? "bg-[#f8fafc]" : "bg-[#181b22]"}`}
     >
-      {/* Barre de titre sombre style Debian personnalisé / macOS */}
+      {/* Barre de titre style Debian personnalisé / macOS (Sombre ou Clair) */}
       {!hideChrome && (
       <div
         onPointerDown={handlePointerDownDrag}
         onPointerMove={handlePointerMove}
         onPointerUp={handlePointerUp}
         onDoubleClick={onToggleMaximize}
-        className={`h-10 shrink-0 px-3 flex items-center justify-between gap-2 select-none border-b border-white/10 ${
-          isFocused ? "bg-[#252932]" : "bg-[#1e2129]"
+        className={`h-10 shrink-0 px-3 flex items-center justify-between gap-2 select-none border-b ${
+          isLight
+            ? isFocused
+              ? "bg-[#e8eef7] border-slate-300/90 text-slate-800"
+              : "bg-[#f1f5f9] border-slate-200 text-slate-600"
+            : isFocused
+              ? "bg-[#252932] border-white/10"
+              : "bg-[#1e2129] border-white/10"
         } ${effectiveMaximized ? "cursor-default" : "cursor-grab active:cursor-grabbing"}`}
       >
         {/* Feux tricolores (fermer / minimiser / plein écran) */}
@@ -282,7 +294,9 @@ export function DesktopWindow({
         >
           <svg
             viewBox="0 0 12 12"
-            className="w-3 h-3 absolute bottom-1 right-1 text-white/30 group-hover:text-sky-400 transition-colors"
+            className={`w-3 h-3 absolute bottom-1 right-1 group-hover:text-sky-500 transition-colors ${
+              isLight ? "text-slate-400" : "text-white/30"
+            }`}
             fill="none"
           >
             <path d="M10 2L2 10M10 6L6 10" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />

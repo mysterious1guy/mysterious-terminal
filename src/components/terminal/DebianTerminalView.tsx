@@ -40,6 +40,7 @@ interface DebianTerminalViewProps {
   username: string;
   hostname: string;
   appTheme: AppThemeMode;
+  terminalThemeMode?: AppThemeMode;
   keepDebianClassicBg: boolean;
   fontSize?: number;
   onZoomStep?: (delta: number | "reset") => void;
@@ -64,6 +65,7 @@ export function DebianTerminalView({
   username,
   hostname,
   appTheme,
+  terminalThemeMode,
   keepDebianClassicBg,
   fontSize = 14,
   onZoomStep,
@@ -114,6 +116,10 @@ export function DebianTerminalView({
     }, 1500);
   };
 
+  const effectiveTheme = terminalThemeMode
+    ? resolveXtermTheme(terminalThemeMode, terminalThemeMode === "dark")
+    : resolveXtermTheme(appTheme, keepDebianClassicBg);
+
   // Initialisation unique de xterm.js + FitAddon + WebLinksAddon + raccourcis intelligents
   useEffect(() => {
     const container = containerRef.current;
@@ -128,7 +134,7 @@ export function DebianTerminalView({
       lineHeight: 1.25,
       fontFamily:
         '"DejaVu Sans Mono", "Ubuntu Mono", var(--font-mono), ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
-      theme: resolveXtermTheme(appTheme, keepDebianClassicBg),
+      theme: effectiveTheme,
       allowProposedApi: false,
     });
 
@@ -286,14 +292,13 @@ export function DebianTerminalView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Mise à jour dynamique du thème terminal (fond Debian classique ou thème global)
+  // Mise à jour dynamique du thème terminal (clair/sombre directement dans le terminal)
   useEffect(() => {
     if (!terminalRef.current) return;
-    terminalRef.current.options.theme = resolveXtermTheme(
-      appTheme,
-      keepDebianClassicBg
-    );
-  }, [appTheme, keepDebianClassicBg]);
+    terminalRef.current.options.theme = terminalThemeMode
+      ? resolveXtermTheme(terminalThemeMode, terminalThemeMode === "dark")
+      : resolveXtermTheme(appTheme, keepDebianClassicBg);
+  }, [appTheme, keepDebianClassicBg, terminalThemeMode]);
 
   // Mise à jour dynamique de la taille de police (zoom +/-/reset) + re-fit automatique
   useEffect(() => {
@@ -333,7 +338,7 @@ export function DebianTerminalView({
     }
   }, [status]);
 
-  const terminalBg = resolveXtermTheme(appTheme, keepDebianClassicBg).background;
+  const terminalBg = effectiveTheme.background;
   const isLoadingOverlayVisible =
     status === "idle" ||
     status === "downloading-assets" ||

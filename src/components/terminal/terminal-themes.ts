@@ -35,16 +35,17 @@ export const DEBIAN_CLASSIC_XTERM_THEME: ITheme = {
  * désactive l'option "Conserver le fond classique Debian".
  */
 export const LIGHT_SYNC_XTERM_THEME: ITheme = {
-  background: "#ffffff",
-  foreground: "#0a1d42",
+  background: "#f8fafc",
+  foreground: "#0f172a",
   cursor: "#0d2b6b",
-  cursorAccent: "#ffffff",
+  cursorAccent: "#f8fafc",
   selectionBackground: "rgba(13, 43, 107, 0.22)",
-  black: "#0a1d42",
+  selectionForeground: "#0f172a",
+  black: "#0f172a",
   red: "#b91c1c",
   green: "#15803d",
   yellow: "#a16207",
-  blue: "#0d2b6b",
+  blue: "#1d4ed8",
   magenta: "#6d28d9",
   cyan: "#0e7490",
   white: "#cbd5e1",
@@ -52,10 +53,10 @@ export const LIGHT_SYNC_XTERM_THEME: ITheme = {
   brightRed: "#dc2626",
   brightGreen: "#16a34a",
   brightYellow: "#ca8a04",
-  brightBlue: "#1d4ed8",
+  brightBlue: "#2563eb",
   brightMagenta: "#7c3aed",
   brightCyan: "#0891b2",
-  brightWhite: "#f8fafc",
+  brightWhite: "#ffffff",
 };
 
 /**
