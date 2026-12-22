@@ -173,24 +173,22 @@ EOF_AGENT
   (setsid /bin/bash /run/mt-agent.sh </dev/null >/dev/null 2>&1 &)
 fi
 
-# 6. Réseau non-bloquant (ne2k-pci / virtio -> DHCP v86 + repli statique 192.168.86.100/24)
+# 6. Réseau non-bloquant (rescan PCI silencieux + ne2k-pci -> IP 192.168.86.100/24 + DNS DoH v86)
 ${
   hasNetworkRelay
     ? `(
-  modprobe ne2k-pci 2>/dev/null || true
+  dmesg -n 1 2>/dev/null || true
+  if [ -z "$(ls /sys/class/net 2>/dev/null | grep -v '^lo$')" ]; then
+    echo 1 > /sys/bus/pci/rescan 2>/dev/null || true
+    sleep 1
+    modprobe ne2k-pci 2>/dev/null || true
+    sleep 1
+  fi
   for iface in $(ls /sys/class/net 2>/dev/null | grep -v '^lo$'); do
     ip link set dev "$iface" up 2>/dev/null || ifconfig "$iface" up 2>/dev/null || true
-    if command -v dhclient >/dev/null 2>&1; then
-      dhclient -1 -nw "$iface" >/dev/null 2>&1 || true
-    elif command -v udhcpc >/dev/null 2>&1; then
-      udhcpc -b -q -i "$iface" >/dev/null 2>&1 || true
-    fi
-    sleep 2
-    if ! ip -4 addr show dev "$iface" 2>/dev/null | grep -q 'inet '; then
-      ip addr replace 192.168.86.100/24 dev "$iface" 2>/dev/null || true
-      ip route replace default via 192.168.86.1 dev "$iface" 2>/dev/null || true
-      printf 'nameserver 192.168.86.1\\n' > /etc/resolv.conf 2>/dev/null || true
-    fi
+    ip addr replace 192.168.86.100/24 dev "$iface" 2>/dev/null || true
+    ip route replace default via 192.168.86.1 dev "$iface" 2>/dev/null || true
+    printf 'nameserver 192.168.86.1\\n' > /etc/resolv.conf 2>/dev/null || true
   done
 ) >/dev/null 2>&1 &`
     : "# Mode hors-ligne / sans relais configuré : pas de requête DHCP forcée."
@@ -348,14 +346,18 @@ export function buildEnsureExitHookScript(
   const netSnippet = hasNetworkRelay
     ? `
 (
-  modprobe ne2k-pci 2>/dev/null || true
+  dmesg -n 1 2>/dev/null || true
+  if [ -z "$(ls /sys/class/net 2>/dev/null | grep -v '^lo$')" ]; then
+    echo 1 > /sys/bus/pci/rescan 2>/dev/null || true
+    sleep 1
+    modprobe ne2k-pci 2>/dev/null || true
+    sleep 1
+  fi
   for iface in $(ls /sys/class/net 2>/dev/null | grep -v '^lo$'); do
     ip link set dev "$iface" up 2>/dev/null || ifconfig "$iface" up 2>/dev/null || true
-    if ! ip -4 addr show dev "$iface" 2>/dev/null | grep -q 'inet '; then
-      ip addr replace 192.168.86.100/24 dev "$iface" 2>/dev/null || true
-      ip route replace default via 192.168.86.1 dev "$iface" 2>/dev/null || true
-      printf 'nameserver 192.168.86.1\\n' > /etc/resolv.conf 2>/dev/null || true
-    fi
+    ip addr replace 192.168.86.100/24 dev "$iface" 2>/dev/null || true
+    ip route replace default via 192.168.86.1 dev "$iface" 2>/dev/null || true
+    printf 'nameserver 192.168.86.1\\n' > /etc/resolv.conf 2>/dev/null || true
   done
 ) >/dev/null 2>&1 &`
     : "";
