@@ -231,14 +231,13 @@ export function LandingPageClient() {
 
             <p className="text-base sm:text-lg text-[var(--text-secondary)] leading-relaxed">
               Oubliez les installations lourdes de VirtualBox : ouvrez un{" "}
-              <strong>véritable système Linux Debian complet</strong>{" "}
+              <strong>véritable système Linux Debian polyvalent</strong>{" "}
               directement dans votre navigateur. Commandes Linux,{" "}
-              <strong>scripts Bash</strong>, compilation{" "}
-              <strong>C / Python</strong>, administration système (
+              <strong>scripts Bash</strong>, administration système (
               <code>sudo</code>, <code>apt</code>, permissions), réseau &amp;{" "}
-              <strong>SSH</strong>, gestionnaire de fichiers synchronisé en
-              temps réel et sauvegarde hors-ligne OPFS — tout Linux, à portée de
-              clic.
+              <strong>SSH</strong>, outils de développement, gestionnaire de
+              fichiers synchronisé en temps réel et sauvegarde hors-ligne OPFS —
+              tout l&apos;univers Linux, à portée de clic.
             </p>
 
             {/* Aperçu visuel réaliste du prompt Debian */}
@@ -259,7 +258,7 @@ export function LandingPageClient() {
                   mouhamed@AnUnKnow
                 </span>
                 :<span className="text-[#729fcf] font-bold">~</span>$ chmod +x
-                deploy.sh &amp;&amp; ./deploy.sh &amp;&amp; gcc main.c -o app
+                script.sh &amp;&amp; ./script.sh &amp;&amp; sudo apt update
               </p>
               <p className="text-neutral-300">
                 Bienvenue sur SIMPLE VM — Tout l&apos;univers Debian Linux !{" "}
@@ -273,9 +272,9 @@ export function LandingPageClient() {
                 <Cpu className="w-5 h-5 text-[var(--accent-primary)] mb-2" />
                 <h2 className="text-sm font-bold">Tout Linux Debian</h2>
                 <p className="text-xs text-[var(--text-muted)] mt-1">
-                  Scripts <code>Bash</code>, <code>gcc</code>,{" "}
-                  <code>python3</code>, <code>sudo</code>, <code>nano</code> et
-                  gestionnaire de fichiers synchronisé.
+                  Commandes Linux, scripts <code>Bash</code>, <code>sudo</code>,{" "}
+                  <code>nano</code>, dev &amp; gestionnaire de fichiers
+                  synchronisé.
                 </p>
               </div>
               <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-secondary)] p-4">
