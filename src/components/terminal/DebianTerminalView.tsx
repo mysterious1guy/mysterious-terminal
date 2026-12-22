@@ -295,7 +295,7 @@ export function DebianTerminalView({
             </div>
 
             {/* Barre de progression précise (Mo / %) lors du téléchargement */}
-            {downloadProgress && (
+            {downloadProgress && status === "downloading-assets" && (
               <div className="space-y-2">
                 <div className="flex items-center justify-between text-xs text-neutral-300">
                   <span className="truncate max-w-[65%]">
@@ -321,6 +321,13 @@ export function DebianTerminalView({
                     }}
                   />
                 </div>
+              </div>
+            )}
+
+            {/* Barre d'activité propre pendant le boot / provisionnement */}
+            {(status === "booting" || status === "provisioning") && (
+              <div className="h-1.5 w-full rounded-full bg-neutral-800 overflow-hidden">
+                <div className="h-full w-2/3 bg-emerald-500/80 rounded-full animate-pulse" />
               </div>
             )}
 

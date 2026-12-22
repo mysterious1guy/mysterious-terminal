@@ -116,6 +116,21 @@ function concatChunks(chunks: Uint8Array[], totalLength: number): ArrayBuffer {
   return merged.buffer;
 }
 
+async function maybeGunzipBuffer(buffer: ArrayBuffer): Promise<ArrayBuffer> {
+  const bytes = new Uint8Array(buffer);
+  const isGzip = bytes.byteLength >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b;
+  if (!isGzip) return buffer;
+  if (typeof DecompressionStream === "undefined") {
+    throw new Error(
+      "Ce navigateur ne supporte pas DecompressionStream('gzip') pour le snapshot rapide."
+    );
+  }
+  const stream = new Blob([buffer])
+    .stream()
+    .pipeThrough(new DecompressionStream("gzip"));
+  return await new Response(stream).arrayBuffer();
+}
+
 class OPFSStorageManager {
   private backendPromise: Promise<StorageBackend> | null = null;
 
@@ -534,19 +549,20 @@ class OPFSStorageManager {
         percent: 100,
         fromCache: true,
       });
-      return cachedBuffer;
+      return await maybeGunzipBuffer(cachedBuffer);
     }
 
     if (isOffline) return null;
 
     try {
-      return await this.downloadAndCacheAsset({
+      const raw = await this.downloadAndCacheAsset({
         url: params.url,
         filename: STORAGE_FILES.initialState,
         metaFilename: STORAGE_FILES.initialStateMeta,
         label: "Snapshot démarrage rapide",
         onProgress: params.onProgress,
       });
+      return await maybeGunzipBuffer(raw);
     } catch {
       return null;
     }

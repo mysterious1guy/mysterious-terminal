@@ -151,6 +151,18 @@ update-locale LANG=fr_FR.UTF-8
 # Mot de passe root temporaire (immédiatement remplacé par le formulaire au démarrage)
 echo "root:debian" | chpasswd
 
+# Précharge les pilotes disque IDE PIIX3 de v86 dans l'initramfs et bloque floppy (évite 60s de timeout I/O fd0/fd1)
+mkdir -p /etc/initramfs-tools /etc/modprobe.d
+cat <<'MODS_EOF' >> /etc/initramfs-tools/modules
+pata_legacy
+ata_piix
+ata_generic
+sd_mod
+ext4
+MODS_EOF
+echo "blacklist floppy" > /etc/modprobe.d/no-floppy.conf
+echo "options pata_legacy all=1" > /etc/modprobe.d/v86-ide.conf
+
 # Libère le cache APT issu de debootstrap avant d'installer le noyau et l'initramfs
 apt-get clean
 
@@ -165,7 +177,7 @@ cat <<'GRUB_EOF' > /etc/default/grub
 GRUB_DEFAULT=0
 GRUB_TIMEOUT=0
 GRUB_DISTRIBUTOR="Debian"
-GRUB_CMDLINE_LINUX_DEFAULT="console=ttyS0,115200n8 net.ifnames=0 biosdevname=0 quiet mitigations=off"
+GRUB_CMDLINE_LINUX_DEFAULT="console=ttyS0,115200n8 net.ifnames=0 biosdevname=0 quiet mitigations=off modprobe.blacklist=floppy"
 GRUB_CMDLINE_LINUX=""
 GRUB_TERMINAL="serial"
 GRUB_SERIAL_COMMAND="serial --speed=115200 --unit=0 --word=8 --parity=no --stop=1"
