@@ -23,7 +23,7 @@ export function getVMRuntimeConfig(): VMRuntimeConfig {
   return {
     appUrl:
       process.env.NEXT_PUBLIC_APP_URL?.trim() ||
-      "https://mysterious-terminal.vercel.app",
+      "https://simple-vm.vercel.app",
     debianImageUrl: process.env.NEXT_PUBLIC_DEBIAN_IMAGE_URL?.trim() || "",
     debianStateUrl: process.env.NEXT_PUBLIC_DEBIAN_STATE_URL?.trim() || "",
     debianImageSizeBytes: parseOptionalPositiveInt(

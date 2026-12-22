@@ -17,7 +17,7 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 const APP_URL = (
-  process.env.NEXT_PUBLIC_APP_URL || "https://mysterious-terminal.vercel.app"
+  process.env.NEXT_PUBLIC_APP_URL || "https://simple-vm.vercel.app"
 ).replace(/\/$/, "");
 
 const ANTI_FOUC_SCRIPT = `(function(){try{var t=localStorage.getItem("mt_theme_mode");if(t!=="light"&&t!=="dark"){t=window.matchMedia("(prefers-color-scheme: light)").matches?"light":"dark";}document.documentElement.dataset.theme=t;}catch(e){document.documentElement.dataset.theme="dark";}})();`;

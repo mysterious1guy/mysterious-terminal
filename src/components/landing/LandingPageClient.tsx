@@ -484,7 +484,7 @@ export function LandingPageClient() {
             Mysterious Terminal · Open Source · Propulsé par v86 WebAssembly &amp;
             Debian 12
           </span>
-          <span className="font-terminal">mysterious-terminal.vercel.app</span>
+          <span className="font-terminal">simple-vm.vercel.app</span>
         </div>
       </footer>
     </div>

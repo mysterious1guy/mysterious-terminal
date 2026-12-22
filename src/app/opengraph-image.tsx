@@ -46,7 +46,7 @@ export default function OpenGraphImage() {
               Mysterious Terminal
             </span>
             <span style={{ fontSize: "16px", color: "#cbd5e1" }}>
-              mysterious-terminal.vercel.app · Open Source
+              simple-vm.vercel.app · Open Source
             </span>
           </div>
         </div>
