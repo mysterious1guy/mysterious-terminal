@@ -174,7 +174,7 @@ export function loadLaunchIntent(): VMLaunchIntent {
   if (typeof window === "undefined") {
     return {
       credentials: fallbackCredentials,
-      resumeSavedSession: false,
+      resumeSavedSession: true,
     };
   }
 
@@ -183,7 +183,7 @@ export function loadLaunchIntent(): VMLaunchIntent {
     if (!raw) {
       return {
         credentials: fallbackCredentials,
-        resumeSavedSession: false,
+        resumeSavedSession: true,
         customRelayUrl: prefs.customRelayUrl || undefined,
         customRelayType: prefs.customRelayType,
         customImageUrl: prefs.customImageUrl || undefined,
@@ -211,7 +211,7 @@ export function loadLaunchIntent(): VMLaunchIntent {
   } catch {
     return {
       credentials: fallbackCredentials,
-      resumeSavedSession: false,
+      resumeSavedSession: true,
     };
   }
 }

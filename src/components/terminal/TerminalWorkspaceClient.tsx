@@ -33,6 +33,7 @@ import { checkRelayConnectivity } from "@/lib/vm/relay-health";
 import { V86DebianController } from "@/lib/vm/v86-controller";
 import {
   loadLaunchIntent,
+  saveLaunchIntent,
   saveUserPreferences,
 } from "@/lib/vm/session-intent";
 import { usePwa } from "@/components/pwa/PwaContext";
@@ -573,6 +574,10 @@ export default function TerminalWorkspaceClient() {
           username: credentials.username,
           hostname: credentials.hostname,
         });
+        saveLaunchIntent({
+          credentials,
+          resumeSavedSession: true,
+        });
         setLastSavedAt(meta.updatedAt);
         if (!silent) {
           flashFeedback("Session sauvegardée dans OPFS");
@@ -632,7 +637,7 @@ export default function TerminalWorkspaceClient() {
       }
     } finally {
       isReturningHomeRef.current = false;
-      router.push("/");
+      router.push("/?home=1");
     }
   }, [handleSaveSession, router, status]);
 
