@@ -23,7 +23,7 @@ set -euo pipefail
 DEBIAN_SUITE="${DEBIAN_SUITE:-bookworm}"
 DEBIAN_ARCH="i386"
 DEBIAN_MIRROR="${DEBIAN_MIRROR:-http://deb.debian.org/debian}"
-IMAGE_SIZE_MB="${IMAGE_SIZE_MB:-1536}"
+IMAGE_SIZE_MB="${IMAGE_SIZE_MB:-2048}"
 OUTPUT_DIR="${OUTPUT_DIR:-./debian-build}"
 IMAGE_NAME="${IMAGE_NAME:-debian12-bookworm-i386.img}"
 IMAGE_PATH="${OUTPUT_DIR}/${IMAGE_NAME}"
@@ -166,11 +166,37 @@ echo "options pata_legacy all=1" > /etc/modprobe.d/v86-ide.conf
 # Libère le cache APT issu de debootstrap avant d'installer le noyau et l'initramfs
 apt-get clean
 
-# Installation du noyau 32-bit x86 (i686) et GRUB PC (SeaBIOS compatible v86)
-# Note : gcc, python3, git, vim ne sont volontairement PAS préinstallés afin que
-# les étudiants puissent les installer authentiquement via `sudo apt install`.
+# Installation du noyau 32-bit x86 (i686), GRUB PC (SeaBIOS compatible v86)
+# et de la suite complète d'outils Linux pour les étudiants (SSH, C/C++, Python, Git, réseau, etc.)
+# afin que `sudo apt install` ne soit presque jamais nécessaire.
 apt-get update
-apt-get install -y --no-install-recommends linux-image-686 grub-pc
+apt-get install -y --no-install-recommends \
+  linux-image-686 grub-pc \
+  openssh-client openssh-server \
+  curl wget net-tools rsync traceroute tcpdump netcat-openbsd \
+  gcc g++ make gdb libc6-dev python3 git bc jq patch diffutils \
+  vim tree htop tmux screen unzip zip bzip2 xz-utils file lsof man-db cron dialog ncurses-term
+
+# Désactive sshd et cron au démarrage (0 Mo RAM / 0 CPU gaspillés ; activables via `sudo systemctl start ssh`)
+systemctl disable ssh.service cron.service >/dev/null 2>&1 || true
+
+# Configuration sudo instantanée (jamais de requête DNS avant le mot de passe)
+mkdir -p /etc/sudoers.d
+cat <<'SUDO_EOF' > /etc/sudoers.d/10-mysterious-sudo
+Defaults !fqdn, !mail_badpass
+%sudo ALL=(ALL:ALL) ALL
+SUDO_EOF
+chmod 0440 /etc/sudoers.d/10-mysterious-sudo
+
+# Accélération apt (IPv4 uniquement -> évite les timeouts DNS IPv6 en v86/Wisp)
+mkdir -p /etc/apt/apt.conf.d
+cat <<'APT_EOF' > /etc/apt/apt.conf.d/99-mt-fast
+Acquire::ForceIPv4 "true";
+Acquire::Retries "2";
+APT_EOF
+
+# Précharge la carte réseau ne2k-pci (eth0 immédiat sans rescan PCI)
+echo "ne2k-pci" >> /etc/modules
 
 # Configuration GRUB optimisée pour boot instantané sur console série ttyS0
 cat <<'GRUB_EOF' > /etc/default/grub
