@@ -6,6 +6,7 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
 } from "react";
 import { opfsStorage } from "@/lib/storage/opfs-storage";
@@ -23,6 +24,9 @@ interface PwaContextValue {
   isOfflineReady: boolean;
   canInstallPwa: boolean;
   isStandalonePwa: boolean;
+  updateAvailable: boolean;
+  applyUpdate: () => void;
+  dismissUpdate: () => void;
   promptInstallPwa: () => Promise<boolean>;
   refreshOfflineReadiness: () => Promise<void>;
 }
@@ -37,6 +41,8 @@ export function PwaProvider({ children }: { children: React.ReactNode }) {
   const [deferredPrompt, setDeferredPrompt] =
     useState<BeforeInstallPromptEvent | null>(null);
   const [isStandalonePwa, setIsStandalonePwa] = useState(false);
+  const [updateAvailable, setUpdateAvailable] = useState(false);
+  const waitingWorkerRef = useRef<ServiceWorker | null>(null);
 
   const refreshOfflineReadiness = useCallback(async () => {
     const [cached, persisted] = await Promise.all([
@@ -79,28 +85,105 @@ export function PwaProvider({ children }: { children: React.ReactNode }) {
     });
     void refreshOfflineReadiness();
 
-    // Enregistrement du Service Worker Offline-First
+    // Enregistrement du Service Worker Offline-First avec détection proactive des mises à jour
+    let cleanupSw: (() => void) | undefined;
     if ("serviceWorker" in navigator) {
+      const hadControllerAtStart = Boolean(navigator.serviceWorker.controller);
+      let activeRegistration: ServiceWorkerRegistration | null = null;
+
+      const triggerUpdateCheck = () => {
+        if (activeRegistration && navigator.onLine) {
+          void activeRegistration.update().catch(() => undefined);
+        }
+      };
+
+      const handleControllerChange = () => {
+        // Ne prévient que si une version tournait déjà (pas lors de la 1re installation)
+        if (hadControllerAtStart) {
+          setUpdateAvailable(true);
+        }
+      };
+
+      const handleVisibilityChange = () => {
+        if (document.visibilityState === "visible") {
+          triggerUpdateCheck();
+        }
+      };
+
+      navigator.serviceWorker.addEventListener(
+        "controllerchange",
+        handleControllerChange
+      );
+      window.addEventListener("online", triggerUpdateCheck);
+      document.addEventListener("visibilitychange", handleVisibilityChange);
+      const intervalId = window.setInterval(triggerUpdateCheck, 15 * 60 * 1000);
+
       navigator.serviceWorker
-        .register("/sw.js", { scope: "/" })
+        .register("/sw.js", { scope: "/", updateViaCache: "none" })
         .then((registration) => {
+          activeRegistration = registration;
           setSwRegistered(true);
+
           if (registration.waiting) {
-            registration.waiting.postMessage({ type: "SKIP_WAITING" });
+            waitingWorkerRef.current = registration.waiting;
+            if (hadControllerAtStart) {
+              setUpdateAvailable(true);
+            } else {
+              registration.waiting.postMessage({ type: "SKIP_WAITING" });
+            }
           }
+
+          registration.addEventListener("updatefound", () => {
+            const installing = registration.installing;
+            if (!installing) return;
+            installing.addEventListener("statechange", () => {
+              if (
+                installing.state === "installed" &&
+                navigator.serviceWorker.controller
+              ) {
+                waitingWorkerRef.current = installing;
+                setUpdateAvailable(true);
+              }
+            });
+          });
+
+          triggerUpdateCheck();
         })
         .catch(() => {
           setSwRegistered(false);
         });
+
+      cleanupSw = () => {
+        window.clearInterval(intervalId);
+        navigator.serviceWorker.removeEventListener(
+          "controllerchange",
+          handleControllerChange
+        );
+        window.removeEventListener("online", triggerUpdateCheck);
+        document.removeEventListener("visibilitychange", handleVisibilityChange);
+      };
     }
 
     return () => {
+      cleanupSw?.();
       window.removeEventListener("online", handleOnline);
       window.removeEventListener("offline", handleOffline);
       window.removeEventListener("beforeinstallprompt", handleInstallPrompt);
       window.removeEventListener("appinstalled", handleAppInstalled);
     };
   }, [refreshOfflineReadiness]);
+
+  const applyUpdate = useCallback(() => {
+    const waiting = waitingWorkerRef.current;
+    if (waiting) {
+      waiting.postMessage({ type: "SKIP_WAITING" });
+    }
+    window.location.reload();
+  }, []);
+
+  const dismissUpdate = useCallback(() => {
+    setUpdateAvailable(false);
+  }, []);
 
   const promptInstallPwa = useCallback(async (): Promise<boolean> => {
     if (!deferredPrompt) return false;
@@ -122,6 +205,9 @@ export function PwaProvider({ children }: { children: React.ReactNode }) {
       isOfflineReady: swRegistered && hasCachedImage,
       canInstallPwa: deferredPrompt !== null && !isStandalonePwa,
       isStandalonePwa,
+      updateAvailable,
+      applyUpdate,
+      dismissUpdate,
       promptInstallPwa,
       refreshOfflineReadiness,
     }),
@@ -132,6 +218,9 @@ export function PwaProvider({ children }: { children: React.ReactNode }) {
       hasCachedImage,
       deferredPrompt,
       isStandalonePwa,
+      updateAvailable,
+      applyUpdate,
+      dismissUpdate,
       promptInstallPwa,
       refreshOfflineReadiness,
     ]

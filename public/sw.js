@@ -7,9 +7,9 @@
  * Les images disque Debian lourdes (>50 Mo) et snapshots sont gérés dans OPFS.
  */
 
-const CACHE_VERSION = "mt-shell-v6";
+const CACHE_VERSION = "mt-shell-v7";
 const V86_CACHE = "mt-v86-runtime-v1";
-const RUNTIME_CACHE = "mt-runtime-v6";
+const RUNTIME_CACHE = "mt-runtime-v7";
 
 const PRECACHE_SHELL = [
   "/",
@@ -130,7 +130,7 @@ async function cacheFirst(request, cacheName) {
 async function networkFirstNavigation(request) {
   const cache = await caches.open(CACHE_VERSION);
   try {
-    const response = await fetch(request);
+    const response = await fetch(request, { cache: "no-cache" });
     if (response && response.ok && response.status === 200) {
       await cache.put(request, response.clone());
     }
