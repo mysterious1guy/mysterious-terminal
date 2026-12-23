@@ -64,16 +64,30 @@ mount -t proc proc "${MOUNT_DIR}/proc"
 mount -t sysfs sysfs "${MOUNT_DIR}/sys"
 cp /etc/resolv.conf "${MOUNT_DIR}/etc/resolv.conf"
 
-echo "==> [2/4] Installation de tous les outils Linux essentiels + optimisations sudo/apt/ne2k..."
+echo "==> [2/4] Installation des outils Linux essentiels + optimisations boot v86 / sudo / apt / ne2k..."
 chroot "${MOUNT_DIR}" /bin/bash -euo pipefail <<'CHROOT_EOF'
 export DEBIAN_FRONTEND=noninteractive
 
-apt-get update
-apt-get install -y --no-install-recommends \
-  openssh-client openssh-server \
-  curl wget net-tools rsync traceroute tcpdump netcat-openbsd \
-  gcc g++ make gdb libc6-dev python3 git bc jq patch diffutils \
-  vim tree htop tmux screen unzip zip bzip2 xz-utils file lsof man-db cron dialog ncurses-term
+# Pilotes disque IDE PIIX3 de v86 + blacklist floppy (évite les timeouts fd0/fd1 et initramfs)
+mkdir -p /etc/initramfs-tools /etc/modprobe.d
+for mod in pata_legacy ata_piix ata_generic sd_mod ext4; do
+  grep -qxF "$mod" /etc/initramfs-tools/modules 2>/dev/null || echo "$mod" >> /etc/initramfs-tools/modules
+done
+echo "blacklist floppy" > /etc/modprobe.d/no-floppy.conf
+echo "options pata_legacy all=1" > /etc/modprobe.d/v86-ide.conf
+
+if [[ -f /etc/default/grub ]] && ! grep -q "modprobe.blacklist=floppy" /etc/default/grub; then
+  sed -i 's/GRUB_CMDLINE_LINUX_DEFAULT="\(.*\)"/GRUB_CMDLINE_LINUX_DEFAULT="\1 modprobe.blacklist=floppy"/' /etc/default/grub
+fi
+
+if [[ "${FIX_BOOT_ONLY:-0}" != "1" ]]; then
+  apt-get update
+  apt-get install -y --no-install-recommends \
+    openssh-client openssh-server \
+    curl wget net-tools rsync traceroute tcpdump netcat-openbsd \
+    gcc g++ make gdb libc6-dev python3 git bc jq patch diffutils \
+    vim tree htop tmux screen unzip zip bzip2 xz-utils file lsof man-db cron dialog ncurses-term
+fi
 
 # Services lourds désactivés au boot (activables à la demande avec sudo systemctl start ssh)
 systemctl disable ssh.service cron.service >/dev/null 2>&1 || true
@@ -95,6 +109,10 @@ APT_EOF
 
 # Précharge ne2k-pci pour eth0 immédiat sans rescan PCI
 grep -qxF "ne2k-pci" /etc/modules 2>/dev/null || echo "ne2k-pci" >> /etc/modules
+
+# Reconstruit l'initramfs et GRUB avec les pilotes IDE v86 et blacklist floppy
+update-initramfs -u -k all
+update-grub
 
 # Nettoyage du cache APT (économie de place + chargement plus rapide)
 apt-get autoremove -y
