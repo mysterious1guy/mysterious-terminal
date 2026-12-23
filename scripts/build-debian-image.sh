@@ -174,16 +174,19 @@ apt-get install -y --no-install-recommends \
   linux-image-686 grub-pc \
   openssh-client openssh-server \
   curl wget net-tools rsync traceroute tcpdump netcat-openbsd \
-  gcc g++ make gdb libc6-dev python3 git bc jq patch diffutils \
+  nmap whois socat mtr-tiny iputils-tracepath \
+  gcc g++ make gdb libc6-dev python3 python3-pip python3-venv git bc jq patch diffutils \
+  sqlite3 gawk flex bison shellcheck ripgrep fzf \
+  strace ltrace psmisc pciutils ncdu dos2unix pv time \
   vim tree htop tmux screen unzip zip bzip2 xz-utils file lsof man-db cron dialog ncurses-term
 
 # Désactive sshd et cron au démarrage (0 Mo RAM / 0 CPU gaspillés ; activables via `sudo systemctl start ssh`)
 systemctl disable ssh.service cron.service >/dev/null 2>&1 || true
 
-# Configuration sudo instantanée (jamais de requête DNS avant le mot de passe)
+# Configuration sudo instantanée (jamais de requête DNS, mail ni PTY secondaire avant le mot de passe)
 mkdir -p /etc/sudoers.d
 cat <<'SUDO_EOF' > /etc/sudoers.d/10-mysterious-sudo
-Defaults !fqdn, !mail_badpass
+Defaults !fqdn, !mail_badpass, !use_pty
 %sudo ALL=(ALL:ALL) ALL
 SUDO_EOF
 chmod 0440 /etc/sudoers.d/10-mysterious-sudo

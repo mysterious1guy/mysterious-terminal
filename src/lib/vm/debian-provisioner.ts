@@ -77,7 +77,7 @@ if getent group sudo >/dev/null 2>&1; then
   usermod -aG sudo "$MT_USER" 2>/dev/null || true
 fi
 if [ -d /etc/sudoers.d ]; then
-  printf 'Defaults !fqdn, !mail_badpass\n%%sudo ALL=(ALL:ALL) ALL\n' > /etc/sudoers.d/10-mysterious-sudo
+  printf 'Defaults !fqdn, !mail_badpass, !use_pty\n%%sudo ALL=(ALL:ALL) ALL\n' > /etc/sudoers.d/10-mysterious-sudo
   chmod 0440 /etc/sudoers.d/10-mysterious-sudo
 fi
 
@@ -374,8 +374,8 @@ if [ -n "$CUR_HOST" ] && ! grep -qE "^127\\.0\\.1\\.1[[:space:]]+$CUR_HOST([[:sp
   printf '127.0.1.1\\t%s\\n' "$CUR_HOST" >> /tmp/.mt_hosts
   mv /tmp/.mt_hosts /etc/hosts 2>/dev/null || true
 fi
-if [ -d /etc/sudoers.d ] && ! grep -q "Defaults !fqdn" /etc/sudoers.d/10-mysterious-sudo 2>/dev/null; then
-  printf 'Defaults !fqdn, !mail_badpass\\n%%sudo ALL=(ALL:ALL) ALL\\n' > /etc/sudoers.d/10-mysterious-sudo
+if [ -d /etc/sudoers.d ] && ! grep -q "!use_pty" /etc/sudoers.d/10-mysterious-sudo 2>/dev/null; then
+  printf 'Defaults !fqdn, !mail_badpass, !use_pty\\n%%sudo ALL=(ALL:ALL) ALL\\n' > /etc/sudoers.d/10-mysterious-sudo
   chmod 0440 /etc/sudoers.d/10-mysterious-sudo 2>/dev/null || true
 fi
 if [ -d /etc/apt/apt.conf.d ] && [ ! -f /etc/apt/apt.conf.d/99-mt-fast ]; then
