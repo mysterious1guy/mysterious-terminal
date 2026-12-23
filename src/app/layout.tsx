@@ -1,7 +1,6 @@
 import type { Metadata, Viewport } from "next";
 import { Inter, JetBrains_Mono } from "next/font/google";
 import { PwaProvider } from "@/components/pwa/PwaContext";
-import { PwaUpdateBanner } from "@/components/pwa/PwaUpdateBanner";
 import { ThemeProvider } from "@/components/theme/ThemeContext";
 import "./globals.css";
 
@@ -151,10 +150,7 @@ export default function RootLayout({
       </head>
       <body className="antialiased selection:bg-[var(--accent-primary)] selection:text-[var(--accent-contrast)]">
         <ThemeProvider>
-          <PwaProvider>
-            {children}
-            <PwaUpdateBanner />
-          </PwaProvider>
+          <PwaProvider>{children}</PwaProvider>
         </ThemeProvider>
       </body>
     </html>

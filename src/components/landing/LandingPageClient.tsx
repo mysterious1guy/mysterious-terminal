@@ -20,11 +20,12 @@ import {
   Wifi,
   WifiOff,
 } from "lucide-react";
-import { DEFAULT_CREDENTIALS } from "@/lib/config";
+import { DEFAULT_CREDENTIALS, getVMRuntimeConfig } from "@/lib/config";
 import { opfsStorage } from "@/lib/storage/opfs-storage";
 import {
   loadUserPreferences,
   saveLaunchIntent,
+  saveUserPreferences,
   validateLinuxHostname,
   validateLinuxUsername,
   validatePassword,
@@ -77,10 +78,22 @@ export function LandingPageClient() {
     if (prefs.username) setUsername(prefs.username);
     if (prefs.hostname) setHostname(prefs.hostname);
 
+    const runtimeConfig = getVMRuntimeConfig();
     let active = true;
     void opfsStorage
-      .getSavedSessionMetadata()
-      .then((meta) => {
+      .purgeIncompatibleLegacyCaches({
+        expectedDiskSha256: runtimeConfig.debianImageSha256,
+        expectedStateUrl: runtimeConfig.debianStateUrl,
+      })
+      .then(async (purged) => {
+        if (purged.preservedCredentials) {
+          saveUserPreferences(purged.preservedCredentials);
+          if (active) {
+            setUsername(purged.preservedCredentials.username);
+            setHostname(purged.preservedCredentials.hostname);
+          }
+        }
+        const meta = await opfsStorage.getSavedSessionMetadata();
         if (active) setSavedSession(meta);
       })
       .finally(() => {

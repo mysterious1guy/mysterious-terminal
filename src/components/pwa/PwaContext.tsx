@@ -85,11 +85,32 @@ export function PwaProvider({ children }: { children: React.ReactNode }) {
     });
     void refreshOfflineReadiness();
 
-    // Enregistrement du Service Worker Offline-First avec détection proactive des mises à jour
+    // Enregistrement du Service Worker Offline-First avec MISE À JOUR FORCÉE automatique
     let cleanupSw: (() => void) | undefined;
     if ("serviceWorker" in navigator) {
       const hadControllerAtStart = Boolean(navigator.serviceWorker.controller);
       let activeRegistration: ServiceWorkerRegistration | null = null;
+      let reloading = false;
+
+      const forceReloadOnce = () => {
+        if (reloading) return;
+        const guardKey = "mt_forced_sw_reload_at";
+        try {
+          const last = Number(window.sessionStorage.getItem(guardKey) || "0");
+          if (Date.now() - last < 15_000) return;
+          window.sessionStorage.setItem(guardKey, String(Date.now()));
+        } catch {
+          // Ignore sessionStorage errors
+        }
+        reloading = true;
+        window.location.reload();
+      };
+
+      const activateWaitingWorker = (worker: ServiceWorker | null) => {
+        if (!worker) return;
+        waitingWorkerRef.current = worker;
+        worker.postMessage({ type: "SKIP_WAITING" });
+      };
 
       const triggerUpdateCheck = () => {
         if (activeRegistration && navigator.onLine) {
@@ -98,9 +119,9 @@ export function PwaProvider({ children }: { children: React.ReactNode }) {
       };
 
       const handleControllerChange = () => {
-        // Ne prévient que si une version tournait déjà (pas lors de la 1re installation)
         if (hadControllerAtStart) {
           setUpdateAvailable(true);
+          forceReloadOnce();
         }
       };
 
@@ -116,7 +137,7 @@ export function PwaProvider({ children }: { children: React.ReactNode }) {
       );
       window.addEventListener("online", triggerUpdateCheck);
       document.addEventListener("visibilitychange", handleVisibilityChange);
-      const intervalId = window.setInterval(triggerUpdateCheck, 15 * 60 * 1000);
+      const intervalId = window.setInterval(triggerUpdateCheck, 2 * 60 * 1000);
 
       navigator.serviceWorker
         .register("/sw.js", { scope: "/", updateViaCache: "none" })
@@ -125,12 +146,7 @@ export function PwaProvider({ children }: { children: React.ReactNode }) {
           setSwRegistered(true);
 
           if (registration.waiting) {
-            waitingWorkerRef.current = registration.waiting;
-            if (hadControllerAtStart) {
-              setUpdateAvailable(true);
-            } else {
-              registration.waiting.postMessage({ type: "SKIP_WAITING" });
-            }
+            activateWaitingWorker(registration.waiting);
           }
 
           registration.addEventListener("updatefound", () => {
@@ -141,8 +157,7 @@ export function PwaProvider({ children }: { children: React.ReactNode }) {
                 installing.state === "installed" &&
                 navigator.serviceWorker.controller
               ) {
-                waitingWorkerRef.current = installing;
-                setUpdateAvailable(true);
+                activateWaitingWorker(installing);
               }
             });
           });

@@ -10,6 +10,8 @@ const IDB_NAME = "mysterious-terminal-storage";
 const IDB_VERSION = 1;
 const IDB_STORE = "files";
 
+export const CURRENT_SESSION_VERSION = 4;
+
 export const STORAGE_FILES = {
   diskImage: "debian12-disk.img",
   diskMeta: "debian12-disk.meta.json",
@@ -716,11 +718,97 @@ class OPFSStorageManager {
   }
 
   /**
+   * Purge automatiquement tout cache OPFS incompatible avec la nouvelle image Debian
+   * lorsque le navigateur est en ligne (sans jamais effacer hors-ligne).
+   * Retourne les identifiants de l'ancienne session pour pouvoir les préserver.
+   */
+  public async purgeIncompatibleLegacyCaches(params: {
+    expectedDiskSha256?: string | null;
+    expectedStateUrl?: string;
+  }): Promise<{
+    purgedSession: boolean;
+    purgedDisk: boolean;
+    purgedInitState: boolean;
+    preservedCredentials: { username: string; hostname: string } | null;
+  }> {
+    const isOffline =
+      typeof navigator !== "undefined" && navigator.onLine === false;
+    if (isOffline) {
+      return {
+        purgedSession: false,
+        purgedDisk: false,
+        purgedInitState: false,
+        preservedCredentials: null,
+      };
+    }
+
+    let purgedSession = false;
+    let purgedDisk = false;
+    let purgedInitState = false;
+    let preservedCredentials: { username: string; hostname: string } | null = null;
+
+    const sessionMeta = await this.readJson<SavedSessionMetadata>(
+      STORAGE_FILES.userSessionMeta
+    );
+    if (sessionMeta) {
+      const shaMismatch = Boolean(
+        params.expectedDiskSha256 &&
+          sessionMeta.imageSha256 !== params.expectedDiskSha256
+      );
+      if (sessionMeta.version < CURRENT_SESSION_VERSION || shaMismatch) {
+        if (sessionMeta.username && sessionMeta.hostname) {
+          preservedCredentials = {
+            username: sessionMeta.username,
+            hostname: sessionMeta.hostname,
+          };
+        }
+        await this.clearSavedSession();
+        purgedSession = true;
+      }
+    }
+
+    const diskMeta = await this.readJson<CachedAssetMeta>(STORAGE_FILES.diskMeta);
+    if (
+      diskMeta &&
+      params.expectedDiskSha256 &&
+      diskMeta.sha256 !== params.expectedDiskSha256
+    ) {
+      await Promise.all([
+        this.deleteFile(STORAGE_FILES.diskImage),
+        this.deleteFile(STORAGE_FILES.diskMeta),
+      ]);
+      purgedDisk = true;
+    }
+
+    const initMeta = await this.readJson<CachedAssetMeta>(
+      STORAGE_FILES.initialStateMeta
+    );
+    if (
+      initMeta &&
+      params.expectedStateUrl &&
+      initMeta.sourceUrl !== params.expectedStateUrl
+    ) {
+      await Promise.all([
+        this.deleteFile(STORAGE_FILES.initialState),
+        this.deleteFile(STORAGE_FILES.initialStateMeta),
+      ]);
+      purgedInitState = true;
+    }
+
+    return {
+      purgedSession,
+      purgedDisk,
+      purgedInitState,
+      preservedCredentials,
+    };
+  }
+
+  /**
    * Enregistre un snapshot de session utilisateur (`save_state()`) dans OPFS.
    */
   public async saveUserSession(
     stateBuffer: ArrayBuffer,
-    info: { username: string; hostname: string }
+    info: { username: string; hostname: string; imageSha256?: string | null }
   ): Promise<SavedSessionMetadata> {
     await this.writeBuffer(STORAGE_FILES.userSessionState, stateBuffer);
     const metadata: SavedSessionMetadata = {
@@ -729,7 +817,8 @@ class OPFSStorageManager {
       hostname: info.hostname.trim(),
       updatedAt: new Date().toISOString(),
       stateSizeBytes: stateBuffer.byteLength,
-      version: 3,
+      version: CURRENT_SESSION_VERSION,
+      imageSha256: info.imageSha256 ?? null,
     };
     await this.writeJson(STORAGE_FILES.userSessionMeta, metadata);
     void this.requestPersistence();

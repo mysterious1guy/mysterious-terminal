@@ -57,6 +57,7 @@ export interface SavedSessionMetadata {
   updatedAt: string;
   stateSizeBytes: number;
   version: number;
+  imageSha256?: string | null;
 }
 
 export interface StorageUsageReport {

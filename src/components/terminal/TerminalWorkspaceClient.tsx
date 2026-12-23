@@ -23,7 +23,10 @@ import {
   ZoomOut,
 } from "lucide-react";
 import { getVMRuntimeConfig } from "@/lib/config";
-import { opfsStorage } from "@/lib/storage/opfs-storage";
+import {
+  CURRENT_SESSION_VERSION,
+  opfsStorage,
+} from "@/lib/storage/opfs-storage";
 import {
   createSessionExportBlob,
   parseImportedSessionFile,
@@ -442,6 +445,29 @@ export default function TerminalWorkspaceClient() {
       setErrorMessage(null);
       void opfsStorage.requestPersistence();
 
+      // Force automatiquement la migration vers la nouvelle image Debian complète (avec gcc, ssh, etc.)
+      // sans effacer hors-ligne et en préservant le nom d'utilisateur et le hostname.
+      const purged = await opfsStorage.purgeIncompatibleLegacyCaches({
+        expectedDiskSha256: runtimeConfig.debianImageSha256,
+        expectedStateUrl: params.stateUrl,
+      });
+      let effectiveCredentials = credentials;
+      if (purged.preservedCredentials) {
+        effectiveCredentials = {
+          ...credentials,
+          username: purged.preservedCredentials.username,
+          hostname: purged.preservedCredentials.hostname,
+        };
+        setCredentials(effectiveCredentials);
+        saveUserPreferences(purged.preservedCredentials);
+      }
+      if (purged.purgedSession) {
+        setLastSavedAt(null);
+        flashFeedback(
+          "Mise à jour forcée : nouvelle image Debian complète (gcc, ssh, python3, git, nmap...)"
+        );
+      }
+
       const cachedDiskFile = await opfsStorage.getCachedDiskFile(
         params.imageUrl
       );
@@ -495,12 +521,20 @@ export default function TerminalWorkspaceClient() {
 
         await refreshOfflineReadiness();
 
-        // 1. Reprise d'une session utilisateur sauvegardée dans OPFS (version >= 3 avec agent Fichiers immortel & exit natif)
-        if (params.resumeSavedSession) {
+        // 1. Reprise d'une session utilisateur sauvegardée compatible avec l'image disque actuelle
+        if (params.resumeSavedSession && !purged.purgedSession) {
           const saved = await opfsStorage.loadUserSession();
-          if (saved && saved.metadata.version >= 3) {
+          const shaMatches =
+            !runtimeConfig.debianImageSha256 ||
+            saved?.metadata.imageSha256 === runtimeConfig.debianImageSha256 ||
+            (typeof navigator !== "undefined" && navigator.onLine === false);
+          if (
+            saved &&
+            saved.metadata.version >= CURRENT_SESSION_VERSION &&
+            shaMatches
+          ) {
             const restoredCreds = {
-              ...credentials,
+              ...effectiveCredentials,
               username: saved.metadata.username,
               hostname: saved.metadata.hostname,
             };
@@ -520,12 +554,9 @@ export default function TerminalWorkspaceClient() {
               params.overrideRelayType
             );
             return;
-          } else if (saved && saved.metadata.version < 3) {
+          } else if (saved) {
             await opfsStorage.clearSavedSession();
             setLastSavedAt(null);
-            flashFeedback(
-              "Mise à jour SIMPLE VM — initialisation du bureau et de la synchronisation Fichiers"
-            );
           }
         }
 
@@ -558,7 +589,7 @@ export default function TerminalWorkspaceClient() {
             vgaBiosBuffer: biosAssets.vgaBiosBuffer,
             isSavedUserSession: false,
           },
-          credentials,
+          effectiveCredentials,
           params.overrideRelayUrl,
           params.overrideRelayType
         );
@@ -607,6 +638,7 @@ export default function TerminalWorkspaceClient() {
         const meta = await opfsStorage.saveUserSession(stateBuffer, {
           username: credentials.username,
           hostname: credentials.hostname,
+          imageSha256: runtimeConfig.debianImageSha256,
         });
         saveLaunchIntent({
           credentials,
@@ -708,6 +740,7 @@ export default function TerminalWorkspaceClient() {
         await opfsStorage.saveUserSession(parsed.stateBuffer, {
           username: parsed.metadata.username,
           hostname: parsed.metadata.hostname,
+          imageSha256: runtimeConfig.debianImageSha256,
         });
         setLastSavedAt(parsed.metadata.updatedAt);
 
