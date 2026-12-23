@@ -64,6 +64,11 @@ else
   printf '127.0.0.1\\tlocalhost\\n127.0.1.1\\t%s\\n' "$MT_HOST" > /etc/hosts
 fi
 
+# 1b. Accélération apt (IPv4 uniquement -> évite les timeouts DNS IPv6 en v86/Wisp)
+if [ -d /etc/apt/apt.conf.d ]; then
+  printf 'Acquire::ForceIPv4 "true";\nAcquire::Retries "2";\n' > /etc/apt/apt.conf.d/99-mt-fast
+fi
+
 # 2. Création de l'utilisateur Debian authentique + groupe sudo
 if ! id -u "$MT_USER" >/dev/null 2>&1; then
   useradd -m -s /bin/bash "$MT_USER" 2>/dev/null || adduser --disabled-password --gecos "" --shell /bin/bash "$MT_USER" >/dev/null 2>&1
@@ -362,6 +367,20 @@ export function buildEnsureExitHookScript(
 ) >/dev/null 2>&1 &`
     : "";
   return `MT_USER=${safeUser}
+# Garantit que sudo ne fait jamais de requête DNS (évite toute lenteur avant le mot de passe)
+CUR_HOST=$(hostname 2>/dev/null || cat /etc/hostname 2>/dev/null || echo debian-lab)
+if [ -n "$CUR_HOST" ] && ! grep -qE "^127\\.0\\.1\\.1[[:space:]]+$CUR_HOST([[:space:]]|\$)" /etc/hosts 2>/dev/null; then
+  grep -v '^127\\.0\\.1\\.1[[:space:]]' /etc/hosts > /tmp/.mt_hosts 2>/dev/null || true
+  printf '127.0.1.1\\t%s\\n' "$CUR_HOST" >> /tmp/.mt_hosts
+  mv /tmp/.mt_hosts /etc/hosts 2>/dev/null || true
+fi
+if [ -d /etc/sudoers.d ] && ! grep -q "Defaults !fqdn" /etc/sudoers.d/10-mysterious-sudo 2>/dev/null; then
+  printf 'Defaults !fqdn\\n%%sudo ALL=(ALL:ALL) ALL\\n' > /etc/sudoers.d/10-mysterious-sudo
+  chmod 0440 /etc/sudoers.d/10-mysterious-sudo 2>/dev/null || true
+fi
+if [ -d /etc/apt/apt.conf.d ] && [ ! -f /etc/apt/apt.conf.d/99-mt-fast ]; then
+  printf 'Acquire::ForceIPv4 "true";\\nAcquire::Retries "2";\\n' > /etc/apt/apt.conf.d/99-mt-fast
+fi
 USER_HOME=$(getent passwd "$MT_USER" | cut -d: -f6)
 [ -n "$USER_HOME" ] || USER_HOME="/home/$MT_USER"
 if [ -d "$USER_HOME" ] && ! grep -q "MT_TERM_EXIT" "$USER_HOME/.bash_logout" 2>/dev/null; then

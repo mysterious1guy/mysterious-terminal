@@ -336,7 +336,7 @@ export class V86DebianController {
                       this.credentials.username,
                       this.hasNetworkRelay
                     ),
-                    10_000
+                    20_000
                   );
                 }
               }
