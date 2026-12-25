@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import { Inter, JetBrains_Mono } from "next/font/google";
 import { PwaProvider } from "@/components/pwa/PwaContext";
+import { LivePresenceTracker } from "@/components/telemetry/LivePresenceTracker";
 import { ThemeProvider } from "@/components/theme/ThemeContext";
 import "./globals.css";
 
@@ -150,7 +151,10 @@ export default function RootLayout({
       </head>
       <body className="antialiased selection:bg-[var(--accent-primary)] selection:text-[var(--accent-contrast)]">
         <ThemeProvider>
-          <PwaProvider>{children}</PwaProvider>
+          <PwaProvider>
+            <LivePresenceTracker />
+            {children}
+          </PwaProvider>
         </ThemeProvider>
       </body>
     </html>

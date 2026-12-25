@@ -12,6 +12,7 @@ import {
   History,
   KeyRound,
   Lock,
+  MessageSquarePlus,
   Server,
   ShieldCheck,
   Terminal,
@@ -31,6 +32,7 @@ import {
   validatePassword,
 } from "@/lib/vm/session-intent";
 import { usePwa } from "@/components/pwa/PwaContext";
+import { FeedbackModal } from "@/components/feedback/FeedbackModal";
 import { ThemeToggleButton } from "@/components/theme/ThemeToggleButton";
 import type { SavedSessionMetadata, UserHomeArchiveMetadata } from "@/types/vm";
 
@@ -81,6 +83,7 @@ export function LandingPageClient() {
     null
   );
   const [checkingSession, setCheckingSession] = useState(true);
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
 
   useEffect(() => {
     const prefs = loadUserPreferences();
@@ -232,6 +235,16 @@ export function LandingPageClient() {
                 <span className="hidden sm:inline">Installer PWA</span>
               </button>
             )}
+
+            <button
+              type="button"
+              onClick={() => setFeedbackOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-secondary)] hover:border-[var(--border-strong)] px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer"
+              title="Envoyer un avis, une suggestion ou signaler un bug"
+            >
+              <MessageSquarePlus className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
+              <span className="hidden sm:inline">Avis</span>
+            </button>
 
             <ThemeToggleButton />
           </div>
@@ -565,7 +578,17 @@ export function LandingPageClient() {
               SIMPLE VM · Open Source · Propulsé par v86 WebAssembly &amp;
               Debian
             </span>
-            <span className="font-terminal">simple-vm.vercel.app</span>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => setFeedbackOpen(true)}
+                className="inline-flex items-center gap-1 text-[var(--accent-primary)] hover:underline font-medium cursor-pointer"
+              >
+                <MessageSquarePlus className="w-3.5 h-3.5" />
+                Donner un avis / Signaler un bug
+              </button>
+              <span className="font-terminal">simple-vm.vercel.app</span>
+            </div>
           </div>
           <p className="pt-2.5 border-t border-[var(--border-subtle)]/60 text-center sm:text-left text-[var(--text-secondary)] leading-relaxed">
             Pensé rigoureusement et conçu par{" "}
@@ -579,6 +602,13 @@ export function LandingPageClient() {
           </p>
         </div>
       </footer>
+
+      <FeedbackModal
+        open={feedbackOpen}
+        onClose={() => setFeedbackOpen(false)}
+        defaultAuthor={username !== DEFAULT_CREDENTIALS.username ? username : ""}
+        pagePath="/"
+      />
     </div>
   );
 }

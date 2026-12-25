@@ -7,9 +7,9 @@
  * Les images disque Debian lourdes (>50 Mo) et snapshots sont gérés dans OPFS.
  */
 
-const CACHE_VERSION = "mt-shell-v10";
+const CACHE_VERSION = "mt-shell-v11";
 const V86_CACHE = "mt-v86-runtime-v2";
-const RUNTIME_CACHE = "mt-runtime-v10";
+const RUNTIME_CACHE = "mt-runtime-v11";
 
 const PRECACHE_SHELL = [
   "/",

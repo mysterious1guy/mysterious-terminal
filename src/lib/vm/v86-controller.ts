@@ -335,11 +335,11 @@ export class V86DebianController {
             this.phase = "revealed";
             this.setStatus("ready", "Session Debian restaurée.");
             this.callbacks.onReady?.();
-            // Redessine proprement le prompt utilisateur sans polluer l'historique
+            // Affiche un prompt propre sans envoyer Ctrl+L (évite tout artefact ^L)
             setTimeout(() => {
               if (!this.destroyed && this.emulator) {
                 this.syncTerminalSize(this.geometry);
-                this.emulator.serial0_send("\x0c");
+                this.renderCleanPromptInXterm();
                 if (this.credentials) {
                   void this.sendControlScript(
                     buildEnsureExitHookScript(
@@ -638,6 +638,15 @@ export class V86DebianController {
     }, 45_000);
   }
 
+  private renderCleanPromptInXterm(): void {
+    if (this.destroyed || !this.credentials) return;
+    const u = this.credentials.username.trim();
+    const h = this.credentials.hostname.trim();
+    this.callbacks.onSerialOutput?.(
+      `\x1b[01;32m${u}@${h}\x1b[00m:\x1b[01;34m~\x1b[00m$ `
+    );
+  }
+
   private revealTerminal(): void {
     if (this.destroyed || this.phase === "revealed") return;
     this.clearTimers();
@@ -647,13 +656,13 @@ export class V86DebianController {
     this.setStatus("ready", "Machine Debian prête.");
     this.callbacks.onReady?.();
 
-    // Ctrl+L redessine proprement le prompt `utilisateur@machine:~$ ` en haut d'écran
-    // sans afficher de commande `clear` ni polluer l'historique bash.
+    // Affiche directement le prompt Debian propre dans xterm sans envoyer \x0c sur ttyS0
+    // (évite définitivement l'affichage du caractère parasite `^L` au premier démarrage).
     setTimeout(() => {
       if (!this.destroyed && this.emulator) {
-        this.emulator.serial0_send("\x0c");
+        this.renderCleanPromptInXterm();
       }
-    }, 120);
+    }, 80);
   }
 
   private beginShellRespawn(): void {
@@ -714,9 +723,9 @@ export class V86DebianController {
     this.callbacks.onSerialOutput?.("\x1bc");
     setTimeout(() => {
       if (!this.destroyed && this.emulator && !this.respawningShell) {
-        this.emulator.serial0_send("\x0c");
+        this.renderCleanPromptInXterm();
       }
-    }, 150);
+    }, 100);
   }
 
   private decodeBase64Utf8(b64: string): string {

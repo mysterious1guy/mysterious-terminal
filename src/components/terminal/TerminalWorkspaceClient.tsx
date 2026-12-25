@@ -9,6 +9,7 @@ import {
   FolderOpen,
   Loader2,
   Maximize2,
+  MessageSquarePlus,
   Minimize2,
   Moon,
   RotateCcw,
@@ -17,7 +18,6 @@ import {
   ShieldCheck,
   Sun,
   Upload,
-  Wifi,
   WifiOff,
   ZoomIn,
   ZoomOut,
@@ -42,20 +42,20 @@ import {
   writeTarToPcFolder,
   type LinkedPcFolderInfo,
 } from "@/lib/storage/pc-folder-sync";
-import { checkRelayConnectivity } from "@/lib/vm/relay-health";
 import { V86DebianController } from "@/lib/vm/v86-controller";
 import {
   loadLaunchIntent,
   saveLaunchIntent,
   saveUserPreferences,
 } from "@/lib/vm/session-intent";
+import { FeedbackModal } from "@/components/feedback/FeedbackModal";
 import { usePwa } from "@/components/pwa/PwaContext";
+import { broadcastVmPresenceContext } from "@/components/telemetry/LivePresenceTracker";
 import { useTheme } from "@/components/theme/ThemeContext";
 import { ThemeToggleButton } from "@/components/theme/ThemeToggleButton";
 import { SettingsDrawer } from "@/components/settings/SettingsDrawer";
 import type {
   AssetDownloadProgress,
-  ConnectivityStatus,
   HotUpdateResult,
   NetworkRelayType,
   TerminalGeometry,
@@ -95,7 +95,6 @@ export default function TerminalWorkspaceClient() {
   const { theme, keepDebianClassicBg } = useTheme();
   const {
     isOnline,
-    isOfflineReady,
     canInstallPwa,
     promptInstallPwa,
     refreshOfflineReadiness,
@@ -129,12 +128,10 @@ export default function TerminalWorkspaceClient() {
   const [relayType, setRelayType] = useState<NetworkRelayType>(
     initialIntent.customRelayType || runtimeConfig.networkRelayType
   );
-  const [connectivity, setConnectivity] =
-    useState<ConnectivityStatus>("checking");
-  const [relayReason, setRelayReason] = useState("Vérification réseau...");
   const [isCrossOriginIsolated, setIsCrossOriginIsolated] = useState(false);
 
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [isSavingSession, setIsSavingSession] = useState(false);
   const [lastSavedAt, setLastSavedAt] = useState<string | null>(null);
   const [actionFeedback, setActionFeedback] = useState<string | null>(null);
@@ -197,9 +194,10 @@ export default function TerminalWorkspaceClient() {
     }, 3200);
   }, []);
 
-  // État du bureau graphique (fenêtres flottantes/plein écran, Dock, zoom & synchro Fichiers)
+  // État du bureau graphique : la fenêtre Terminal reste fermée à l'arrivée sur le bureau
+  // jusqu'au clic sur l'icône Terminal dans le Dock (la VM est déjà prête en arrière-plan).
   const [terminalWin, setTerminalWin] = useState({
-    open: true,
+    open: false,
     minimized: false,
     maximized: false,
   });
@@ -323,56 +321,14 @@ export default function TerminalWorkspaceClient() {
     setIsCrossOriginIsolated(Boolean(window.crossOriginIsolated));
   }, []);
 
-  // Vérification non-bloquante de la connectivité et du relais WebSocket
+  // Diffuse le contexte VM au tracker de présence temps réel (tableau de bord Admin)
   useEffect(() => {
-    let cancelled = false;
-    const probe = async () => {
-      if (!isOnline) {
-        if (!cancelled) {
-          setConnectivity("offline-ready");
-          setRelayReason(
-            isOfflineReady
-              ? "Mode avion / hors-ligne actif (cache OPFS prêt)"
-              : "Navigateur hors-ligne"
-          );
-        }
-        return;
-      }
-
-      if (!relayUrl) {
-        if (!cancelled) {
-          setConnectivity(isOfflineReady ? "offline-ready" : "online-no-relay");
-          setRelayReason(
-            isOfflineReady
-              ? "Prêt hors-ligne (aucun relais réseau configuré)"
-              : "Aucun relais réseau configuré"
-          );
-        }
-        return;
-      }
-
-      setConnectivity("checking");
-      const result = await checkRelayConnectivity(relayUrl, relayType);
-      if (cancelled) return;
-
-      if (result.reachable) {
-        setConnectivity("online-relay-active");
-        setRelayReason(
-          result.latencyMs !== null
-            ? `Relais actif (${result.latencyMs} ms)`
-            : "Relais actif"
-        );
-      } else {
-        setConnectivity(isOfflineReady ? "offline-ready" : "online-no-relay");
-        setRelayReason(result.reason);
-      }
-    };
-
-    void probe();
-    return () => {
-      cancelled = true;
-    };
-  }, [isOnline, isOfflineReady, relayType, relayUrl]);
+    broadcastVmPresenceContext({
+      vmUsername: credentials.username,
+      vmHostname: credentials.hostname,
+      vmStatus: status,
+    });
+  }, [credentials.hostname, credentials.username, status]);
 
   const startVM = useCallback(
     async (
@@ -1430,27 +1386,14 @@ export default function TerminalWorkspaceClient() {
         </div>
 
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
-          {/* Badge statut : "Mode local" uniquement si hors-ligne, "En ligne (Relais actif)" si relais connecté */}
-          {(!isOnline || connectivity === "online-relay-active") && (
+          {/* Badge statut : affiche uniquement "Mode local" lorsque la machine est hors-ligne */}
+          {!isOnline && (
             <span
               className="inline-flex items-center gap-1.5 text-[11px] font-medium px-2.5 py-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)]"
-              title={
-                !isOnline
-                  ? "Aucune connexion Internet détectée — mode local actif"
-                  : relayReason
-              }
+              title="Aucune connexion Internet détectée — mode local actif"
             >
-              {!isOnline ? (
-                <>
-                  <WifiOff className="w-3.5 h-3.5 text-amber-500" />
-                  <span className="hidden md:inline">Mode local</span>
-                </>
-              ) : (
-                <>
-                  <Wifi className="w-3.5 h-3.5 text-emerald-500" />
-                  <span className="hidden md:inline">En ligne (Relais actif)</span>
-                </>
-              )}
+              <WifiOff className="w-3.5 h-3.5 text-amber-500" />
+              <span className="hidden md:inline">Mode local</span>
             </span>
           )}
 
@@ -1520,6 +1463,16 @@ export default function TerminalWorkspaceClient() {
             title="Redémarrer la machine Debian"
           >
             <RotateCcw className="w-3.5 h-3.5" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setFeedbackOpen(true)}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--border-strong)] px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer"
+            title="Donner un avis, proposer une amélioration ou signaler un bug"
+          >
+            <MessageSquarePlus className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
+            <span className="hidden lg:inline">Avis</span>
           </button>
 
           <ThemeToggleButton compact />
@@ -2016,6 +1969,14 @@ export default function TerminalWorkspaceClient() {
         onUnlinkPcFolder={handleUnlinkPcFolder}
         onResetMachine={handleResetMachine}
         onPurgeAllCache={handlePurgeAllCache}
+      />
+
+      {/* Modale d'envoi d'avis / signalement de bug vers le tableau de bord Admin */}
+      <FeedbackModal
+        open={feedbackOpen}
+        onClose={() => setFeedbackOpen(false)}
+        defaultAuthor={credentials.username}
+        pagePath="/terminal"
       />
     </div>
   );
