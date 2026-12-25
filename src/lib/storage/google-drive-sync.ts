@@ -475,29 +475,35 @@ async function driveFetch(
   const token = await getValidDriveAccessToken(false);
   if (!token) return null;
 
-  const headers = new Headers(init.headers);
-  headers.set("Authorization", `Bearer ${token}`);
+  const fetchWithTimeout = async (authToken: string): Promise<Response> => {
+    const headers = new Headers(init.headers);
+    headers.set("Authorization", `Bearer ${authToken}`);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 30_000);
+    try {
+      return await fetch(url, {
+        ...init,
+        headers,
+        mode: "cors",
+        credentials: "omit",
+        signal: controller.signal,
+      });
+    } finally {
+      clearTimeout(timer);
+    }
+  };
 
-  const res = await fetch(url, {
-    ...init,
-    headers,
-    mode: "cors",
-    credentials: "omit",
-  });
-
-  if (res.status === 401 && allowRetry) {
-    const refreshed = await getValidDriveAccessToken(true);
-    if (!refreshed) return null;
-    headers.set("Authorization", `Bearer ${refreshed}`);
-    return fetch(url, {
-      ...init,
-      headers,
-      mode: "cors",
-      credentials: "omit",
-    });
+  try {
+    const res = await fetchWithTimeout(token);
+    if (res.status === 401 && allowRetry) {
+      const refreshed = await getValidDriveAccessToken(true);
+      if (!refreshed) return null;
+      return await fetchWithTimeout(refreshed);
+    }
+    return res;
+  } catch {
+    return null;
   }
-
-  return res;
 }
 
 function getBackupFileName(username: string): string {
@@ -590,6 +596,7 @@ export type DriveSyncErrorCode =
   | "DRIVE_FULL"
   | "AUTH_EXPIRED"
   | "OFFLINE"
+  | "RATE_LIMITED"
   | "TOO_LARGE"
   | "NETWORK"
   | "API_ERROR";
@@ -597,8 +604,8 @@ export type DriveSyncErrorCode =
 export interface DriveQuotaInfo {
   limitBytes: number;
   usageBytes: number;
-  availableBytes: number;
-  percentUsed: number;
+  availableBytes: number | null;
+  percentUsed: number | null;
 }
 
 export interface DriveUploadResult {
@@ -609,7 +616,8 @@ export interface DriveUploadResult {
 }
 
 /**
- * Récupère le quota réel (utilisé / total) du Google Drive connecté.
+ * Récupère le quota réel (utilisé / total) du Google Drive connecté
+ * (compatible 15 Go, 100 Go, 2 To et comptes Google Workspace sans plafond fixe).
  */
 export async function getGoogleDriveQuota(): Promise<DriveQuotaInfo | null> {
   try {
@@ -625,7 +633,14 @@ export async function getGoogleDriveQuota(): Promise<DriveQuotaInfo | null> {
     };
     const limitBytes = Number.parseInt(json.storageQuota?.limit || "0", 10) || 0;
     const usageBytes = Number.parseInt(json.storageQuota?.usage || "0", 10) || 0;
-    if (limitBytes <= 0) return null;
+    if (limitBytes <= 0) {
+      return {
+        limitBytes: 0,
+        usageBytes,
+        availableBytes: null,
+        percentUsed: null,
+      };
+    }
     const availableBytes = Math.max(0, limitBytes - usageBytes);
     const percentUsed = Math.min(100, Math.round((usageBytes / limitBytes) * 100));
     return { limitBytes, usageBytes, availableBytes, percentUsed };
@@ -698,7 +713,23 @@ async function classifyDriveFailure(
     };
   }
 
-  if (res.status === 401) {
+  if (
+    res.status === 429 ||
+    combined.includes("ratelimitexceeded") ||
+    combined.includes("userratelimitexceeded")
+  ) {
+    return {
+      errorCode: "RATE_LIMITED",
+      errorMessage:
+        "Google Drive demande une courte pause (limite de requêtes). Sauvegarde locale effectuée, nouvel essai automatique dans 60 s.",
+    };
+  }
+
+  if (
+    res.status === 401 ||
+    combined.includes("insufficientpermissions") ||
+    combined.includes("insufficientfilepermissions")
+  ) {
     const current = loadGoogleDriveState();
     if (current) {
       saveGoogleDriveState({ ...current, needsReconnect: true });

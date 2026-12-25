@@ -125,6 +125,7 @@ export default function TerminalWorkspaceClient() {
   const didInitialAutoSaveRef = useRef(false);
   const didInitialPcRestoreRef = useRef(false);
   const pendingPcSyncRef = useRef<LinkedPcFolderInfo | null>(null);
+  const pendingDriveSyncRef = useRef<GoogleDriveConnectionState | null>(null);
   const pcSyncInFlightRef = useRef(false);
   const isReturningHomeRef = useRef(false);
 
@@ -200,7 +201,7 @@ export default function TerminalWorkspaceClient() {
       const q = await getGoogleDriveQuota();
       if (q) {
         setDriveQuota(q);
-        if (q.percentUsed >= 98) {
+        if (q.percentUsed !== null && q.percentUsed >= 98) {
           setStorageAlert({
             level: "error",
             code: "DRIVE_FULL",
@@ -1154,7 +1155,11 @@ export default function TerminalWorkspaceClient() {
   const syncAfterDriveConnected = useCallback(
     async (conn: GoogleDriveConnectionState) => {
       setDriveState(conn);
-      if (!controllerRef.current || status !== "ready") return;
+      if (!controllerRef.current || status !== "ready") {
+        // Si Debian est encore en train de démarrer, mémorise pour synchroniser dès que la VM est prête
+        pendingDriveSyncRef.current = conn;
+        return;
+      }
       try {
         // 1. Si une sauvegarde existe déjà sur le Drive (ex. venant d'un autre appareil), l'importe automatiquement
         const existing = await downloadHomeArchiveFromDrive(credentials.username);
@@ -1201,8 +1206,22 @@ export default function TerminalWorkspaceClient() {
         // Silencieux : ne bloque jamais la session
       }
     },
-    [credentials.hostname, credentials.username, status, triggerFilesRefresh]
+    [
+      credentials.hostname,
+      credentials.username,
+      refreshStorageQuotas,
+      status,
+      triggerFilesRefresh,
+    ]
   );
+
+  // Lance la synchro Google Drive différée si l'utilisateur s'est connecté pendant le boot de Debian
+  useEffect(() => {
+    if (status !== "ready" || !pendingDriveSyncRef.current) return;
+    const pendingDrive = pendingDriveSyncRef.current;
+    pendingDriveSyncRef.current = null;
+    void syncAfterDriveConnected(pendingDrive);
+  }, [status, syncAfterDriveConnected]);
 
   const handleConnectDrive = useCallback(async () => {
     setDriveBusy(true);

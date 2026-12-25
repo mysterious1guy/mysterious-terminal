@@ -195,13 +195,13 @@ export function StorageUpdateModal({
                         : "bg-amber-500/15 text-amber-500"
                     }`}
                   >
-                    {driveConfigured ? "PC & Mobile · 15 Go" : "Clé OAuth requise"}
+                    {driveConfigured ? "PC & Mobile" : "Clé OAuth requise"}
                   </span>
                 </div>
                 <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
                   {driveConfigured
-                    ? "Enregistre automatiquement vos fichiers et votre historique dans un dossier SIMPLE VM sur votre propre Google Drive (15 Go). Retrouvez votre travail sur n'importe quel PC ou téléphone."
-                    : "Synchronisation Google Drive (15 Go) prête — en attente de l'activation de la clé OAuth Google Cloud."}
+                    ? "Enregistre automatiquement vos fichiers et votre historique dans un dossier SIMPLE VM sur votre propre Google Drive. Retrouvez votre travail sur n'importe quel PC ou téléphone."
+                    : "Synchronisation Google Drive prête — en attente de l'activation de la clé OAuth Google Cloud."}
                 </p>
                 <button
                   type="button"

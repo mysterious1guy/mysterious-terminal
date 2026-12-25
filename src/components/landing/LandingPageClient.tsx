@@ -827,8 +827,8 @@ export function LandingPageClient() {
                       {!driveConfigured
                         ? "En attente clé OAuth Google"
                         : driveState && !driveState.needsReconnect
-                          ? driveState.email || "Connecté · 15 Go"
-                          : "15 Go · PC & Mobile"}
+                          ? driveState.email || "Connecté · PC & Mobile"
+                          : "Cloud · PC & Mobile"}
                     </p>
                   </button>
 

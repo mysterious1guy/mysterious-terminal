@@ -644,7 +644,7 @@ export function SettingsDrawer({
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-bold text-[var(--text-primary)] flex items-center gap-1.5">
                     <Cloud className="w-3.5 h-3.5 text-sky-500 shrink-0" />
-                    Google Drive (15 Go · PC &amp; Mobile)
+                    Google Drive (PC &amp; Mobile)
                   </span>
                   {driveEmail && !driveNeedsReconnect ? (
                     <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-500">
@@ -690,15 +690,20 @@ export function SettingsDrawer({
                           })}`
                         : " · synchro auto active"}
                       {driveQuota
-                        ? ` · ${formatStorageSize(driveQuota.usageBytes)} / ${formatStorageSize(driveQuota.limitBytes)} (${driveQuota.percentUsed}%)`
+                        ? driveQuota.limitBytes > 0 &&
+                          driveQuota.percentUsed !== null
+                          ? ` · ${formatStorageSize(driveQuota.usageBytes)} / ${formatStorageSize(driveQuota.limitBytes)} (${driveQuota.percentUsed}%)`
+                          : ` · ${formatStorageSize(driveQuota.usageBytes)} utilisés`
                         : ""}
                     </p>
-                    {driveQuota && driveQuota.percentUsed >= 90 && (
-                      <p className="text-[11px] text-amber-500 font-medium">
-                        Attention : votre Google Drive est presque plein (
-                        {driveQuota.percentUsed}%).
-                      </p>
-                    )}
+                    {driveQuota &&
+                      driveQuota.percentUsed !== null &&
+                      driveQuota.percentUsed >= 90 && (
+                        <p className="text-[11px] text-amber-500 font-medium">
+                          Attention : votre Google Drive est presque plein (
+                          {driveQuota.percentUsed}%).
+                        </p>
+                      )}
                   </>
                 ) : (
                   <button
