@@ -84,7 +84,9 @@ export class V86DebianController {
   private phase: ProvisionPhase = "idle";
 
   private credentials: UserCredentials | null = null;
-  private geometry: TerminalGeometry = { cols: 100, rows: 30 };
+  private geometry: TerminalGeometry = { cols: 80, rows: 24 };
+  private lastSyncedGeometry: TerminalGeometry | null = null;
+  private resizeDebounceTimer: ReturnType<typeof setTimeout> | null = null;
   private hasNetworkRelay = false;
   private destroyed = false;
 
@@ -613,6 +615,11 @@ export class V86DebianController {
       clearTimeout(this.respawnTimeout);
       this.respawnTimeout = null;
     }
+    if (this.resizeDebounceTimer) {
+      clearTimeout(this.resizeDebounceTimer);
+      this.resizeDebounceTimer = null;
+    }
+    this.lastSyncedGeometry = null;
     this.respawningShell = false;
     this.respawnBuffer = "";
     this.revealedTail = "";
@@ -643,7 +650,7 @@ export class V86DebianController {
     const u = this.credentials.username.trim();
     const h = this.credentials.hostname.trim();
     this.callbacks.onSerialOutput?.(
-      `\x1b[01;32m${u}@${h}\x1b[00m:\x1b[01;34m~\x1b[00m$ `
+      `\x1b[2J\x1b[3J\x1b[H\x1b[01;32m${u}@${h}\x1b[00m:\x1b[01;34m~\x1b[00m$ `
     );
   }
 
@@ -716,6 +723,11 @@ export class V86DebianController {
       clearTimeout(this.respawnTimeout);
       this.respawnTimeout = null;
     }
+    if (this.resizeDebounceTimer) {
+      clearTimeout(this.resizeDebounceTimer);
+      this.resizeDebounceTimer = null;
+    }
+    this.lastSyncedGeometry = null;
     this.respawningShell = false;
     this.respawnBuffer = "";
     this.revealedTail = "";
@@ -1049,10 +1061,30 @@ export class V86DebianController {
     this.emulator.serial0_send(`cd ${posixSingleQuote(dirPath)}\n`);
   }
 
-  public syncTerminalSize(geometry: TerminalGeometry): void {
-    this.geometry = { ...geometry };
+  public syncTerminalSize(geometry: TerminalGeometry, force = false): void {
+    const cols = Math.max(20, Math.min(300, Math.round(geometry.cols || 80)));
+    const rows = Math.max(8, Math.min(120, Math.round(geometry.rows || 24)));
+    this.geometry = { cols, rows };
     if (!this.emulator || this.destroyed || this.phase !== "revealed") return;
-    void this.sendControlScript(buildHotResizeScript(geometry), 4000);
+
+    if (
+      !force &&
+      this.lastSyncedGeometry &&
+      this.lastSyncedGeometry.cols === cols &&
+      this.lastSyncedGeometry.rows === rows
+    ) {
+      return;
+    }
+
+    if (this.resizeDebounceTimer) {
+      clearTimeout(this.resizeDebounceTimer);
+    }
+    this.resizeDebounceTimer = setTimeout(() => {
+      this.resizeDebounceTimer = null;
+      if (!this.emulator || this.destroyed || this.phase !== "revealed") return;
+      this.lastSyncedGeometry = { cols: this.geometry.cols, rows: this.geometry.rows };
+      void this.sendControlScript(buildHotResizeScript(this.geometry), 8000);
+    }, force ? 0 : 180);
   }
 
   /**
@@ -1310,6 +1342,11 @@ export class V86DebianController {
       clearTimeout(this.respawnTimeout);
       this.respawnTimeout = null;
     }
+    if (this.resizeDebounceTimer) {
+      clearTimeout(this.resizeDebounceTimer);
+      this.resizeDebounceTimer = null;
+    }
+    this.lastSyncedGeometry = null;
     this.respawningShell = false;
     this.respawnBuffer = "";
     this.revealedTail = "";

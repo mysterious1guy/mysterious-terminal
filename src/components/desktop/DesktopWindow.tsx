@@ -64,13 +64,29 @@ export function DesktopWindow({
   const windowRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    const checkMobile = () => {
-      setIsMobileScreen(window.innerWidth < 768);
+    const checkMobileAndClamp = () => {
+      const mobile = window.innerWidth < 768;
+      setIsMobileScreen(mobile);
+      if (!mobile) {
+        const parent = windowRef.current?.parentElement;
+        const maxW = Math.max(minWidth, (parent?.clientWidth ?? window.innerWidth) - 24);
+        const maxH = Math.max(minHeight, (parent?.clientHeight ?? window.innerHeight) - 88);
+        setBounds((prev) => {
+          const width = Math.min(prev.width, maxW);
+          const height = Math.min(prev.height, maxH);
+          const x = Math.max(8, Math.min(prev.x, Math.max(8, (parent?.clientWidth ?? window.innerWidth) - width - 8)));
+          const y = Math.max(8, Math.min(prev.y, Math.max(8, (parent?.clientHeight ?? window.innerHeight) - height - 76)));
+          if (x === prev.x && y === prev.y && width === prev.width && height === prev.height) {
+            return prev;
+          }
+          return { x, y, width, height };
+        });
+      }
     };
-    checkMobile();
-    window.addEventListener("resize", checkMobile);
-    return () => window.removeEventListener("resize", checkMobile);
-  }, []);
+    checkMobileAndClamp();
+    window.addEventListener("resize", checkMobileAndClamp);
+    return () => window.removeEventListener("resize", checkMobileAndClamp);
+  }, [minHeight, minWidth]);
   const dragStateRef = useRef<{
     mode: "drag" | "resize";
     startX: number;
@@ -78,13 +94,19 @@ export function DesktopWindow({
     origin: WindowBounds;
   } | null>(null);
 
-  // Recalcule la géométrie enfant (xterm.fit) lors des bascules plein écran / mobile / ouverture
+  // Recalcule la géométrie enfant (xterm.fit) APRÈS la fin de l'animation scale-95 -> scale-100 (150ms)
   useEffect(() => {
     if (!open || minimized) return;
-    const t = window.setTimeout(() => {
+    const t1 = window.setTimeout(() => {
       onBoundsChange?.();
     }, 60);
-    return () => window.clearTimeout(t);
+    const t2 = window.setTimeout(() => {
+      onBoundsChange?.();
+    }, 220);
+    return () => {
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+    };
   }, [isMobileScreen, maximized, minimized, mobileDockClearance, open, onBoundsChange]);
 
   const handlePointerDownDrag = useCallback(

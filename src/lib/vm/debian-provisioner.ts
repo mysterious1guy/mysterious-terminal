@@ -139,8 +139,8 @@ export function buildInitialProvisioningScript(
   const safeHost = posixSingleQuote(credentials.hostname.trim());
   const safeUserPass = posixSingleQuote(credentials.userPassword);
   const safeRootPass = posixSingleQuote(credentials.rootPassword);
-  const cols = Math.max(40, Math.min(300, Math.round(geometry.cols || 100)));
-  const rows = Math.max(12, Math.min(120, Math.round(geometry.rows || 30)));
+  const cols = Math.max(20, Math.min(300, Math.round(geometry.cols || 80)));
+  const rows = Math.max(8, Math.min(120, Math.round(geometry.rows || 24)));
 
   return `#!/bin/sh
 set -u
@@ -222,6 +222,7 @@ if ! grep -q "MT_DEBIAN_PROMPT" "$USER_HOME/.bashrc" 2>/dev/null; then
 
 # MT_DEBIAN_PROMPT — Prompt Debian 12 standard
 export TERM=xterm-256color
+shopt -s checkwinsize 2>/dev/null || true
 force_color_prompt=yes
 PS1='\\[\\033[01;32m\\]\\u@\\h\\[\\033[00m\\]:\\[\\033[01;34m\\]\\w\\[\\033[00m\\]\\$ '
 # Désactive bash-completion externe lent sur disque streaming (garde la complétion Tab native instantanée)
@@ -236,8 +237,8 @@ fi
 if ! grep -q "MT_HISTORY_SYNC" "$USER_HOME/.bashrc" 2>/dev/null; then
   cat <<'EOF_HIST' >> "$USER_HOME/.bashrc"
 
-# MT_HISTORY_SYNC — Enregistre immédiatement chaque commande dans ~/.bash_history
-shopt -s histappend 2>/dev/null || true
+# MT_HISTORY_SYNC — Enregistre immédiatement chaque commande dans ~/.bash_history + checkwinsize
+shopt -s histappend checkwinsize 2>/dev/null || true
 HISTSIZE=5000
 HISTFILESIZE=10000
 PROMPT_COMMAND="history -a\${PROMPT_COMMAND:+;\$PROMPT_COMMAND}"
@@ -362,8 +363,8 @@ export function buildSwitchToUserCommand(
   username: string,
   geometry: TerminalGeometry
 ): string {
-  const cols = Math.max(40, Math.min(300, Math.round(geometry.cols || 100)));
-  const rows = Math.max(12, Math.min(120, Math.round(geometry.rows || 30)));
+  const cols = Math.max(20, Math.min(300, Math.round(geometry.cols || 80)));
+  const rows = Math.max(8, Math.min(120, Math.round(geometry.rows || 24)));
   return `stty rows ${rows} cols ${cols} 2>/dev/null; export TERM=xterm-256color; history -c 2>/dev/null; exec su - ${posixSingleQuote(username.trim())}\n`;
 }
 
@@ -474,8 +475,8 @@ fi
 }
 
 export function buildHotResizeScript(geometry: TerminalGeometry): string {
-  const cols = Math.max(40, Math.min(300, Math.round(geometry.cols || 100)));
-  const rows = Math.max(12, Math.min(120, Math.round(geometry.rows || 30)));
+  const cols = Math.max(20, Math.min(300, Math.round(geometry.cols || 80)));
+  const rows = Math.max(8, Math.min(120, Math.round(geometry.rows || 24)));
   return `stty -F /dev/ttyS0 rows ${rows} cols ${cols} 2>/dev/null || true
 for p in $(ps -t ttyS0 -o pid= 2>/dev/null); do kill -WINCH "$p" 2>/dev/null || true; done
 `;
@@ -544,8 +545,8 @@ USER_HOME=$(getent passwd "$MT_USER" | cut -d: -f6)
 if [ -d "$USER_HOME" ] && ! grep -q "MT_HISTORY_SYNC" "$USER_HOME/.bashrc" 2>/dev/null; then
   cat <<'EOF_HIST' >> "$USER_HOME/.bashrc"
 
-# MT_HISTORY_SYNC — Enregistre immédiatement chaque commande dans ~/.bash_history
-shopt -s histappend 2>/dev/null || true
+# MT_HISTORY_SYNC — Enregistre immédiatement chaque commande dans ~/.bash_history + checkwinsize
+shopt -s histappend checkwinsize 2>/dev/null || true
 HISTSIZE=5000
 HISTFILESIZE=10000
 PROMPT_COMMAND="history -a\${PROMPT_COMMAND:+;\$PROMPT_COMMAND}"
@@ -766,6 +767,7 @@ if ! grep -q "MT_DEBIAN_PROMPT" "$USER_HOME/.bashrc" 2>/dev/null; then
 
 # MT_DEBIAN_PROMPT — Prompt Debian 12 standard
 export TERM=xterm-256color
+shopt -s checkwinsize 2>/dev/null || true
 force_color_prompt=yes
 PS1='\\[\\033[01;32m\\]\\u@\\h\\[\\033[00m\\]:\\[\\033[01;34m\\]\\w\\[\\033[00m\\]\\$ '
 shopt -u progcomp 2>/dev/null || true
@@ -779,8 +781,8 @@ fi
 if ! grep -q "MT_HISTORY_SYNC" "$USER_HOME/.bashrc" 2>/dev/null; then
   cat <<'EOF_HIST' >> "$USER_HOME/.bashrc"
 
-# MT_HISTORY_SYNC — Enregistre immédiatement chaque commande dans ~/.bash_history
-shopt -s histappend 2>/dev/null || true
+# MT_HISTORY_SYNC — Enregistre immédiatement chaque commande dans ~/.bash_history + checkwinsize
+shopt -s histappend checkwinsize 2>/dev/null || true
 HISTSIZE=5000
 HISTFILESIZE=10000
 PROMPT_COMMAND="history -a\${PROMPT_COMMAND:+;\$PROMPT_COMMAND}"

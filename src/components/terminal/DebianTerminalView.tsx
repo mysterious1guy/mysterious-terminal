@@ -132,8 +132,9 @@ export function DebianTerminalView({
       scrollback: 5000,
       fontSize: 14,
       lineHeight: 1.25,
+      // Noms réels de polices (jamais de CSS var() dans xterm.js afin que la largeur des cellules soit exacte au pixel près)
       fontFamily:
-        '"DejaVu Sans Mono", "Ubuntu Mono", var(--font-mono), ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+        '"JetBrains Mono", "DejaVu Sans Mono", "Ubuntu Mono", "Cascadia Mono", Consolas, Menlo, Monaco, monospace',
       theme: effectiveTheme,
       allowProposedApi: false,
     });
@@ -245,42 +246,46 @@ export function DebianTerminalView({
       onUserInputRef.current(data);
     });
 
+    const safeFitAndNotify = () => {
+      try {
+        if (container.clientWidth < 40 || container.clientHeight < 40) return;
+        fitAddon.fit();
+        onResizeRef.current({
+          cols: terminal.cols,
+          rows: terminal.rows,
+        });
+      } catch {
+        // Ignore transient layout measurements
+      }
+    };
+
     let resizeTimer: number | null = null;
     const resizeObserver = new ResizeObserver(() => {
       if (resizeTimer) window.clearTimeout(resizeTimer);
-      resizeTimer = window.setTimeout(() => {
-        try {
-          fitAddon.fit();
-          onResizeRef.current({
-            cols: terminal.cols,
-            rows: terminal.rows,
-          });
-        } catch {
-          // Ignore transient layout measurements
-        }
-      }, 60);
+      resizeTimer = window.setTimeout(safeFitAndNotify, 80);
     });
     resizeObserver.observe(container);
+
+    // Recalcule la grille xterm dès que les polices web (JetBrains Mono) finissent de charger
+    let fontsCancelled = false;
+    if (typeof document !== "undefined" && document.fonts?.ready) {
+      void document.fonts.ready.then(() => {
+        if (!fontsCancelled) {
+          window.setTimeout(safeFitAndNotify, 50);
+        }
+      });
+    }
 
     onTerminalMountRef.current({
       write: (text: string) => terminal.write(text),
       reset: () => terminal.reset(),
       focus: () => terminal.focus(),
-      fit: () => {
-        try {
-          fitAddon.fit();
-          onResizeRef.current({
-            cols: terminal.cols,
-            rows: terminal.rows,
-          });
-        } catch {
-          // Ignore transient layout measurements
-        }
-      },
+      fit: safeFitAndNotify,
       getGeometry: () => ({ cols: terminal.cols, rows: terminal.rows }),
     });
 
     return () => {
+      fontsCancelled = true;
       if (resizeTimer) window.clearTimeout(resizeTimer);
       resizeObserver.disconnect();
       container.removeEventListener("paste", handleNativePaste);
