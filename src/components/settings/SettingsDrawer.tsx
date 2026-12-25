@@ -555,11 +555,12 @@ export function SettingsDrawer({
                 <div className="space-y-0.5">
                   <p className="text-xs font-bold text-[var(--text-primary)] flex items-center gap-1.5">
                     <ShieldCheck className="w-4 h-4 text-emerald-500 shrink-0" />
-                    Espace personnel <code>/home/{currentUsername}</code> (256 Go)
+                    Espace personnel <code>/home/{currentUsername}</code>
                   </p>
                   <p className="text-[11px] text-[var(--text-muted)]">
-                    Vos fichiers et votre historique Bash sont enregistrés et
-                    restaurés automatiquement à chaque redémarrage et mise à jour.
+                    Séparé du système Debian · vos fichiers et votre historique Bash
+                    sont enregistrés et restaurés automatiquement à chaque
+                    redémarrage et mise à jour.
                   </p>
                 </div>
               </div>

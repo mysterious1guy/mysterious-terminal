@@ -139,9 +139,11 @@ export function StorageUpdateModal({
             <>
               <div className="space-y-2.5 text-xs text-[var(--text-secondary)] leading-relaxed">
                 <p>
-                  Le problème d&apos;espace disque est <strong>définitivement résolu</strong> :
-                  votre répertoire personnel Linux dispose maintenant d&apos;un espace dédié
-                  de <strong>256 Go</strong>, indépendant du système Debian.
+                  Le problème d&apos;espace disque est <strong>résolu</strong> :
+                  votre répertoire personnel Linux est désormais séparé du système
+                  Debian et s&apos;adapte automatiquement à l&apos;espace disponible
+                  sur votre appareil (dossier dédié sur PC ou stockage local navigateur
+                  sur mobile).
                 </p>
                 <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-3 space-y-1.5">
                   <p className="flex items-center gap-1.5 font-semibold text-[var(--text-primary)]">
