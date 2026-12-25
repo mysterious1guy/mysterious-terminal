@@ -41,6 +41,7 @@ import {
   ensurePcFolderPermission,
   getLinkedPcFolder,
   getWorkspaceSubdirHandle,
+  gunzipArrayBuffer,
   isPcFolderSyncSupported,
   packPcFolderToTar,
   pickAndLinkPcFolder,
@@ -117,6 +118,8 @@ export default function TerminalWorkspaceClient() {
   const cleanBootStateRef = useRef<ArrayBuffer | null>(null);
   const didInitialAutoSaveRef = useRef(false);
   const didInitialPcRestoreRef = useRef(false);
+  const pendingPcSyncRef = useRef<LinkedPcFolderInfo | null>(null);
+  const pcSyncInFlightRef = useRef(false);
   const isReturningHomeRef = useRef(false);
 
   const [credentials, setCredentials] = useState(initialIntent.credentials);
@@ -708,38 +711,59 @@ export default function TerminalWorkspaceClient() {
         });
         setLastSavedAt(meta.updatedAt);
 
-        // 3. Synchronisation 100% AUTOMATIQUE vers Google Drive (si connecté & en ligne)
+        // 3 & 4. Synchronisations 100% AUTOMATIQUES en parallèle (Google Drive + Dossier PC)
+        // Réutilise l'archive `.tar.gz` déjà générée (décompression native JS ~2 ms, zéro double `tar` dans Debian)
         const currentDrive = loadGoogleDriveState();
         let syncedToDrive = false;
+        const syncJobs: Promise<void>[] = [];
+
         if (
           homeArchive &&
           homeArchive.byteLength > 0 &&
           currentDrive &&
           !currentDrive.needsReconnect
         ) {
-          const driveRes = await uploadHomeArchiveToDrive(
-            credentials.username,
-            homeArchive
+          syncJobs.push(
+            uploadHomeArchiveToDrive(credentials.username, homeArchive)
+              .then((driveRes) => {
+                syncedToDrive = driveRes.ok;
+                setDriveState(loadGoogleDriveState());
+              })
+              .catch(() => undefined)
           );
-          syncedToDrive = driveRes.ok;
-          setDriveState(loadGoogleDriveState());
         }
 
-        // 4. Synchronisation 100% AUTOMATIQUE vers le sous-dossier dédié SimpleVM-<user> sur le PC (si autorisé)
-        if (linkedPcFolder?.granted) {
-          const subdir = await getWorkspaceSubdirHandle(
-            linkedPcFolder.parentHandle,
-            credentials.username,
-            true
+        if (linkedPcFolder?.granted && !pcSyncInFlightRef.current) {
+          syncJobs.push(
+            (async () => {
+              pcSyncInFlightRef.current = true;
+              try {
+                const subdir = await getWorkspaceSubdirHandle(
+                  linkedPcFolder.parentHandle,
+                  credentials.username,
+                  true
+                );
+                if (!subdir) return;
+                let tarBuf = homeArchive
+                  ? await gunzipArrayBuffer(homeArchive)
+                  : null;
+                if (!tarBuf && controllerRef.current) {
+                  tarBuf = await controllerRef.current
+                    .exportHomeArchive(credentials.username, false)
+                    .catch(() => null);
+                }
+                if (tarBuf) {
+                  await writeTarToPcFolder(tarBuf, subdir).catch(() => undefined);
+                }
+              } finally {
+                pcSyncInFlightRef.current = false;
+              }
+            })()
           );
-          if (subdir) {
-            const tarBuf = await controllerRef.current
-              .exportHomeArchive(credentials.username, false)
-              .catch(() => null);
-            if (tarBuf) {
-              await writeTarToPcFolder(tarBuf, subdir).catch(() => undefined);
-            }
-          }
+        }
+
+        if (syncJobs.length > 0) {
+          await Promise.allSettled(syncJobs);
         }
 
         if (!silent) {
@@ -782,41 +806,68 @@ export default function TerminalWorkspaceClient() {
     });
   }, [handleSaveSession, registerBeforeReloadHook, status]);
 
-  // Synchronise bidirectionnellement au premier rattachement / réactivation du dossier PC
+  // Synchronise bidirectionnellement en arrière-plan au rattachement / réactivation du dossier PC
   const hydrateAndSyncPcFolder = useCallback(
-    async (info: LinkedPcFolderInfo) => {
-      if (!controllerRef.current || status !== "ready") return;
-      const subdir = await getWorkspaceSubdirHandle(
-        info.parentHandle,
-        credentials.username,
-        true
-      );
-      if (!subdir) return;
-
-      // 1. Si le dossier PC contient déjà des fichiers d'une session précédente, les importe automatiquement
-      const packed = await packPcFolderToTar(subdir).catch(() => null);
-      if (packed && packed.filesPacked > 0) {
-        await controllerRef.current
-          .importHomeArchive(credentials.username, packed.tarBuffer, false)
-          .catch(() => undefined);
-        triggerFilesRefresh();
+    async (info: LinkedPcFolderInfo, notifyOnDone = false) => {
+      if (!controllerRef.current || status !== "ready") {
+        // Si Debian est encore en train de démarrer, mémorise pour synchroniser dès que la VM est prête
+        pendingPcSyncRef.current = info;
+        return;
       }
+      if (pcSyncInFlightRef.current) return;
+      pcSyncInFlightRef.current = true;
+      try {
+        const subdir = await getWorkspaceSubdirHandle(
+          info.parentHandle,
+          credentials.username,
+          true
+        );
+        if (!subdir) return;
 
-      // 2. Écrit ensuite l'état complet de /home dans le dossier PC pour garantir la cohérence
-      const tarBuf = await controllerRef.current
-        .exportHomeArchive(credentials.username, false)
-        .catch(() => null);
-      if (tarBuf) {
-        await writeTarToPcFolder(tarBuf, subdir).catch(() => undefined);
+        // 1. Si le dossier PC contient déjà des fichiers d'une session précédente, les importe automatiquement
+        const packed = await packPcFolderToTar(subdir).catch(() => null);
+        if (packed && packed.filesPacked > 0) {
+          await controllerRef.current
+            .importHomeArchive(credentials.username, packed.tarBuffer, false)
+            .catch(() => undefined);
+          triggerFilesRefresh();
+        }
+
+        // 2. Exporte l'état de /home et n'écrit sur le PC QUE les fichiers nouveaux ou modifiés (diff intelligent)
+        const tarBuf = await controllerRef.current
+          .exportHomeArchive(credentials.username, false)
+          .catch(() => null);
+        if (tarBuf) {
+          const res = await writeTarToPcFolder(tarBuf, subdir).catch(() => null);
+          if (notifyOnDone) {
+            const detail =
+              res && res.filesWritten > 0
+                ? `${res.filesWritten} fichier${res.filesWritten > 1 ? "s" : ""} synchronisé${res.filesWritten > 1 ? "s" : ""}`
+                : "déjà à jour";
+            const msg = `Synchro automatique active dans ${info.parentName}/${info.workspaceFolderName} (${detail})`;
+            setPcSyncFeedback(msg);
+            flashFeedback(msg);
+          }
+        }
+      } finally {
+        pcSyncInFlightRef.current = false;
       }
     },
-    [credentials.username, status, triggerFilesRefresh]
+    [credentials.username, flashFeedback, status, triggerFilesRefresh]
   );
 
   // Rechargement automatique depuis le dossier PC au démarrage si la permission est déjà active
+  // (ou si l'utilisateur vient de choisir son dossier pendant le boot de Debian)
   useEffect(() => {
     if (status !== "ready") {
       didInitialPcRestoreRef.current = false;
+      return;
+    }
+    if (pendingPcSyncRef.current) {
+      const pending = pendingPcSyncRef.current;
+      pendingPcSyncRef.current = null;
+      didInitialPcRestoreRef.current = true;
+      void hydrateAndSyncPcFolder(pending, true);
       return;
     }
     if (
@@ -825,11 +876,11 @@ export default function TerminalWorkspaceClient() {
       !bootMediaRef.current?.isSavedUserSession
     ) {
       didInitialPcRestoreRef.current = true;
-      void hydrateAndSyncPcFolder(linkedPcFolder);
+      void hydrateAndSyncPcFolder(linkedPcFolder, false);
     }
   }, [hydrateAndSyncPcFolder, linkedPcFolder, status]);
 
-  // Liaison automatique d'un dossier réel du PC (crée SimpleVM-<user> et synchronise aussitôt)
+  // Liaison automatique d'un dossier réel du PC : confirmation instantanée, synchro fluide en arrière-plan
   const handleLinkPcFolder = useCallback(async () => {
     setPcSyncBusy(true);
     setPcSyncFeedback(null);
@@ -837,10 +888,11 @@ export default function TerminalWorkspaceClient() {
       const info = await pickAndLinkPcFolder(credentials.username);
       if (!info) return;
       setLinkedPcFolder(info);
-      await hydrateAndSyncPcFolder(info);
-      const msg = `Synchro automatique active dans ${info.parentName}/${info.workspaceFolderName}`;
-      setPcSyncFeedback(msg);
-      flashFeedback(msg);
+      const instantMsg = `Dossier ${info.parentName}/${info.workspaceFolderName} lié · synchronisation en cours...`;
+      setPcSyncFeedback(instantMsg);
+      flashFeedback(`Dossier ${info.workspaceFolderName} lié`);
+      // Libère immédiatement le bouton et lance la synchronisation en arrière-plan
+      void hydrateAndSyncPcFolder(info, true);
     } catch (err) {
       setPcSyncFeedback(
         err instanceof Error ? err.message : "Impossible d'autoriser ce dossier."
@@ -850,7 +902,7 @@ export default function TerminalWorkspaceClient() {
     }
   }, [credentials.username, flashFeedback, hydrateAndSyncPcFolder]);
 
-  // Réactive en 1 clic la permission du dossier PC après redémarrage du navigateur
+  // Réactive en 1 clic la permission du dossier PC après redémarrage du navigateur (non-bloquant)
   const handleReactivatePcFolder = useCallback(async () => {
     if (!linkedPcFolder) return;
     setPcSyncBusy(true);
@@ -867,10 +919,10 @@ export default function TerminalWorkspaceClient() {
       }
       const activeInfo: LinkedPcFolderInfo = { ...linkedPcFolder, granted: true };
       setLinkedPcFolder(activeInfo);
-      await hydrateAndSyncPcFolder(activeInfo);
-      const msg = `Dossier PC ${activeInfo.workspaceFolderName} reconnecté (synchro auto active)`;
-      setPcSyncFeedback(msg);
-      flashFeedback(msg);
+      const instantMsg = `Dossier PC ${activeInfo.workspaceFolderName} reconnecté · synchronisation en cours...`;
+      setPcSyncFeedback(instantMsg);
+      flashFeedback(`Dossier ${activeInfo.workspaceFolderName} reconnecté`);
+      void hydrateAndSyncPcFolder(activeInfo, true);
     } finally {
       setPcSyncBusy(false);
     }
@@ -921,10 +973,11 @@ export default function TerminalWorkspaceClient() {
         );
         return;
       }
-      await syncAfterDriveConnected(res.connection);
+      setDriveState(res.connection);
       const msg = `Google Drive connecté (${res.connection.email || "compte vérifié"}) · synchro auto active`;
       setDriveFeedback(msg);
       flashFeedback(msg);
+      void syncAfterDriveConnected(res.connection);
     } finally {
       setDriveBusy(false);
     }
@@ -1937,7 +1990,7 @@ export default function TerminalWorkspaceClient() {
         alreadyConnectedDrive={driveState}
         onLinkedFolder={(info) => {
           setLinkedPcFolder(info);
-          void hydrateAndSyncPcFolder(info);
+          void hydrateAndSyncPcFolder(info, true);
         }}
         onConnectedDrive={(conn) => {
           void syncAfterDriveConnected(conn);

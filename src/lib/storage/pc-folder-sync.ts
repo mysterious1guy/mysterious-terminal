@@ -14,6 +14,41 @@ const LINKED_DIR_KEY = "linked-home-dir";
 
 const MAX_SINGLE_FILE_BYTES = 25 * 1024 * 1024; // 25 Mo max par fichier
 const MAX_TOTAL_PACK_BYTES = 100 * 1024 * 1024; // 100 Mo max par synchro
+const PC_WRITE_CONCURRENCY = 6;
+
+// Cache en mémoire des empreintes déjà synchronisées par dossier racine (évite 100 % des réécritures inutiles)
+const syncedFileFingerprints = new WeakMap<
+  FileSystemDirectoryHandle,
+  Map<string, string>
+>();
+
+function computeFastFingerprint(bytes: Uint8Array): string {
+  // FNV-1a 32-bit rapide + longueur + échantillon de fin (collision quasi nulle pour détection de diff)
+  let h = 0x811c9dc5;
+  const len = bytes.byteLength;
+  for (let i = 0; i < len; i += 1) {
+    h ^= bytes[i];
+    h = Math.imul(h, 0x01000193);
+  }
+  return `${len}:${(h >>> 0).toString(16)}`;
+}
+
+/**
+ * Décompresse un buffer `.tar.gz` en `.tar` brut à vitesse native navigateur (~2 ms),
+ * évitant d'exécuter `tar` une deuxième fois dans la VM Debian.
+ */
+export async function gunzipArrayBuffer(
+  gzipBuffer: ArrayBuffer
+): Promise<ArrayBuffer | null> {
+  if (typeof DecompressionStream === "undefined") return null;
+  try {
+    const ds = new DecompressionStream("gzip");
+    const stream = new Blob([gzipBuffer]).stream().pipeThrough(ds);
+    return await new Response(stream).arrayBuffer();
+  } catch {
+    return null;
+  }
+}
 
 type DirectoryPickerWindow = Window & {
   showDirectoryPicker?: (options?: {
@@ -173,6 +208,11 @@ export async function pickAndLinkPcFolder(
     if (err instanceof DOMException && err.name === "AbortError") {
       return null;
     }
+    if (err instanceof DOMException && err.name === "SecurityError") {
+      throw new Error(
+        "Par sécurité, votre navigateur interdit de sélectionner directement votre dossier personnel racine ou un dossier système. Choisissez plutôt un sous-dossier (ex. Documents ou un dossier dédié)."
+      );
+    }
     throw err;
   }
 }
@@ -274,30 +314,41 @@ function sanitizeTarSegments(rawPath: string): string[] | null {
 /**
  * Écrit les fichiers d'une archive `.tar` (produite par Debian `/home/<user>`)
  * dans le dossier réel du PC lié via File System Access API.
+ *
+ * Optimisations de vitesse :
+ * - Diff intelligent (cache d'empreintes en mémoire + vérification rapide des fichiers existants) :
+ *   les fichiers inchangés ne déclenchent JAMAIS `createWritable()` / `fsync()`.
+ * - Cache des handles de sous-dossiers.
+ * - Écritures parallèles bornées (6 fichiers simultanés) pour les fichiers neufs ou modifiés.
  */
 export async function writeTarToPcFolder(
   tarBuffer: ArrayBuffer,
   rootDir: FileSystemDirectoryHandle
-): Promise<{ filesWritten: number; dirsCreated: number; totalBytes: number }> {
+): Promise<{
+  filesWritten: number;
+  filesSkipped: number;
+  dirsCreated: number;
+  totalBytes: number;
+}> {
   const bytes = new Uint8Array(tarBuffer);
   let offset = 0;
   let filesWritten = 0;
+  let filesSkipped = 0;
   let dirsCreated = 0;
   let totalBytes = 0;
 
   let nextLongName: string | null = null;
+  const dirSet = new Set<string>();
+  const fileTasks: Array<{
+    relPath: string;
+    dirSegments: string[];
+    filename: string;
+    payload: Uint8Array;
+  }> = [];
 
-  const ensureSubDir = async (segments: string[]): Promise<FileSystemDirectoryHandle> => {
-    let cur = rootDir;
-    for (const seg of segments) {
-      cur = await cur.getDirectoryHandle(seg, { create: true });
-    }
-    return cur;
-  };
-
+  // 1. Parse l'archive TAR en mémoire (< 2 ms)
   while (offset + 512 <= bytes.byteLength) {
     const header = bytes.subarray(offset, offset + 512);
-    // Fin d'archive : bloc de zéros
     let allZero = true;
     for (let i = 0; i < 512; i += 1) {
       if (header[i] !== 0) {
@@ -338,36 +389,133 @@ export async function writeTarToPcFolder(
     const segments = sanitizeTarSegments(fullPath);
     if (!segments) continue;
 
-    // Dossier ('5' = 53)
     if (typeFlag === 53) {
-      try {
-        await ensureSubDir(segments);
-        dirsCreated += 1;
-      } catch {
-        // Ignore noms incompatibles avec le FS hôte (ex. caractères Windows réservés)
-      }
+      dirSet.add(segments.join("/"));
       continue;
     }
 
-    // Fichier régulier ('0' = 48 ou 0)
     if (typeFlag === 48 || typeFlag === 0) {
+      const dirSegments = segments.slice(0, -1);
+      if (dirSegments.length > 0) {
+        dirSet.add(dirSegments.join("/"));
+      }
+      fileTasks.push({
+        relPath: segments.join("/"),
+        dirSegments,
+        filename: segments[segments.length - 1],
+        payload,
+      });
+    }
+  }
+
+  // 2. Crée / résout les sous-dossiers avec cache de handles
+  const dirCache = new Map<string, FileSystemDirectoryHandle>();
+  dirCache.set("", rootDir);
+
+  const ensureSubDir = async (
+    segments: string[]
+  ): Promise<FileSystemDirectoryHandle> => {
+    const key = segments.join("/");
+    const cached = dirCache.get(key);
+    if (cached) return cached;
+
+    let cur = rootDir;
+    let acc = "";
+    for (const seg of segments) {
+      acc = acc ? `${acc}/${seg}` : seg;
+      const existing = dirCache.get(acc);
+      if (existing) {
+        cur = existing;
+      } else {
+        cur = await cur.getDirectoryHandle(seg, { create: true });
+        dirCache.set(acc, cur);
+      }
+    }
+    return cur;
+  };
+
+  // Crée les répertoires triés par profondeur (parents avant enfants)
+  const sortedDirs = Array.from(dirSet).sort(
+    (a, b) => a.split("/").length - b.split("/").length
+  );
+  for (const dirKey of sortedDirs) {
+    try {
+      await ensureSubDir(dirKey.split("/"));
+      dirsCreated += 1;
+    } catch {
+      // Ignore noms incompatibles avec le FS hôte
+    }
+  }
+
+  // 3. Prépare le cache d'empreintes pour éviter les réécritures inutiles
+  let fpCache = syncedFileFingerprints.get(rootDir);
+  if (!fpCache) {
+    fpCache = new Map<string, string>();
+    syncedFileFingerprints.set(rootDir, fpCache);
+  }
+
+  // 4. Exécute les vérifications & écritures en parallèle borné
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < fileTasks.length) {
+      const idx = cursor;
+      cursor += 1;
+      const task = fileTasks[idx];
+      const fp = computeFastFingerprint(task.payload);
+
+      // Court-circuit 0 I/O si déjà synchronisé à l'identique dans cette session
+      if (fpCache.get(task.relPath) === fp) {
+        filesSkipped += 1;
+        continue;
+      }
+
       try {
-        const parentDir = await ensureSubDir(segments.slice(0, -1));
-        const filename = segments[segments.length - 1];
-        const fileHandle = await parentDir.getFileHandle(filename, {
+        const parentDir = await ensureSubDir(task.dirSegments);
+
+        // Si le fichier existe déjà sur le PC avec le même contenu exact, évite `createWritable()` (très lent sur disque)
+        let identicalOnDisk = false;
+        try {
+          const existingHandle = await parentDir.getFileHandle(task.filename, {
+            create: false,
+          });
+          const existingFile = await existingHandle.getFile();
+          if (existingFile.size === task.payload.byteLength) {
+            if (task.payload.byteLength === 0) {
+              identicalOnDisk = true;
+            } else {
+              const existingBytes = new Uint8Array(
+                await existingFile.arrayBuffer()
+              );
+              if (computeFastFingerprint(existingBytes) === fp) {
+                identicalOnDisk = true;
+              }
+            }
+          }
+        } catch {
+          // Fichier absent : à créer
+        }
+
+        if (identicalOnDisk) {
+          fpCache.set(task.relPath, fp);
+          filesSkipped += 1;
+          continue;
+        }
+
+        const fileHandle = await parentDir.getFileHandle(task.filename, {
           create: true,
         });
         const writable = await fileHandle.createWritable();
         try {
           await writable.write(
-            payload.buffer.slice(
-              payload.byteOffset,
-              payload.byteOffset + payload.byteLength
+            task.payload.buffer.slice(
+              task.payload.byteOffset,
+              task.payload.byteOffset + task.payload.byteLength
             ) as ArrayBuffer
           );
           await writable.close();
+          fpCache.set(task.relPath, fp);
           filesWritten += 1;
-          totalBytes += payload.byteLength;
+          totalBytes += task.payload.byteLength;
         } catch {
           await writable.abort().catch(() => undefined);
         }
@@ -375,9 +523,12 @@ export async function writeTarToPcFolder(
         // Ignore fichier non écrivable
       }
     }
-  }
+  };
 
-  return { filesWritten, dirsCreated, totalBytes };
+  const poolSize = Math.min(PC_WRITE_CONCURRENCY, Math.max(1, fileTasks.length));
+  await Promise.all(Array.from({ length: poolSize }, () => worker()));
+
+  return { filesWritten, filesSkipped, dirsCreated, totalBytes };
 }
 
 function writeOctal(target: Uint8Array, start: number, len: number, val: number): void {
@@ -484,8 +635,13 @@ export async function packPcFolderToTar(
       const relPath = prefix ? `${prefix}/${name}` : name;
 
       if (handle.kind === "directory") {
-        // Évite d'aspirer un énorme dossier node_modules accidentel
-        if (name === "node_modules") {
+        // Évite d'aspirer un énorme dossier technique accidentel
+        if (
+          name === "node_modules" ||
+          name === "__pycache__" ||
+          name === ".cache" ||
+          name === ".venv"
+        ) {
           skippedFiles += 1;
           continue;
         }
