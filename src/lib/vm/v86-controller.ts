@@ -16,6 +16,7 @@ import {
   CONTROL_OK_MARKER,
   CONTROL_RES_PREFIX,
   CONTROL_RES_SUFFIX,
+  MT_INIT_BOOTSTRAP_CMD,
   PROBE_READY_MARKER,
   PROVISION_OK_MARKER,
   TERMINAL_EXIT_OSC,
@@ -33,7 +34,7 @@ import {
   buildHotUsernameCleanupScript,
   buildHotUsernamePrepareScript,
   buildImportHomeTarScript,
-  buildInitialProvisioningCommand,
+  buildInitialProvisioningScript,
   buildMkdirScript,
   buildReadFileScript,
   buildRenamePathScript,
@@ -224,9 +225,9 @@ export class V86DebianController {
                 url: params.media.hdaUrl!,
                 async: true,
                 size: params.media.hdaSizeBytes,
-                // Regroupe les lectures IDE en chunks alignés 512 Ko + cache RAM lecture v86
-                // (jamais écrit dans save_state) -> réduit les requêtes HTTP de 15x-30x pour gcc/nano
-                fixed_chunk_size: 524288,
+                // Regroupe les lectures IDE en chunks alignés 2 Mo + cache RAM lecture v86
+                // (jamais écrit dans save_state) -> réduit drastiquement les roundtrips HTTP pour gcc/nano
+                fixed_chunk_size: 2097152,
               } as unknown as V86Options["hda"])
             : {
                 url: params.media.hdaUrl!,
@@ -353,26 +354,43 @@ export class V86DebianController {
             return;
           }
 
-          // Injecte l'éventuelle archive /home sauvegardée dans OPFS sur le disque 9p
-          // AVANT le script de provisioning afin que fichiers + historique Bash soient
-          // restaurés automatiquement (y compris après une mise à jour forcée de Debian).
+          // Stage directement sur le disque virtio-9p (0 risque de troncature UART ttyS0) :
+          // 1) Le script de provisioning `/.mt-init.sh`
+          // 2) L'éventuelle archive `/home` sauvegardée dans OPFS (`/.mt-restore.tar.gz`)
           const startProvisioning = () => {
             if (!this.destroyed) {
               this.beginProvisioningStateMachine(useSnapshot);
             }
           };
 
-          if (params.media.homeArchiveBuffer && params.media.homeArchiveBuffer.byteLength > 0) {
-            void emulator
-              .create_file(
-                "/.mt-restore.tar.gz",
-                new Uint8Array(params.media.homeArchiveBuffer)
-              )
-              .catch(() => undefined)
-              .finally(startProvisioning);
-          } else {
-            startProvisioning();
+          const stagingTasks: Array<Promise<unknown>> = [];
+          if (this.credentials) {
+            const initScript = buildInitialProvisioningScript(
+              this.credentials,
+              this.geometry,
+              this.hasNetworkRelay
+            );
+            stagingTasks.push(
+              emulator
+                .create_file("/.mt-init.sh", new TextEncoder().encode(initScript))
+                .catch(() => undefined)
+            );
           }
+          if (
+            params.media.homeArchiveBuffer &&
+            params.media.homeArchiveBuffer.byteLength > 0
+          ) {
+            stagingTasks.push(
+              emulator
+                .create_file(
+                  "/.mt-restore.tar.gz",
+                  new Uint8Array(params.media.homeArchiveBuffer)
+                )
+                .catch(() => undefined)
+            );
+          }
+
+          void Promise.all(stagingTasks).finally(startProvisioning);
         });
       } catch (err) {
         failOnce(
@@ -561,12 +579,21 @@ export class V86DebianController {
       `Configuration de ${this.credentials.username}@${this.credentials.hostname} et des mots de passe...`
     );
 
-    const cmd = buildInitialProvisioningCommand(
+    // Stage (ou re-stage après restart) le script en binaire sur fs9p (/home/.mt-init.sh)
+    // puis déclenche son exécution via une mini-ligne < 240 octets sur ttyS0 (zéro troncature série).
+    const initScript = buildInitialProvisioningScript(
       this.credentials,
       this.geometry,
       this.hasNetworkRelay
     );
-    this.emulator.serial0_send(cmd);
+    void this.emulator
+      .create_file("/.mt-init.sh", new TextEncoder().encode(initScript))
+      .catch(() => undefined)
+      .finally(() => {
+        if (!this.destroyed && this.phase === "running-provision-script") {
+          this.emulator?.serial0_send(MT_INIT_BOOTSTRAP_CMD);
+        }
+      });
 
     // Garde-fou large pour laisser useradd/chpasswd/PAM terminer via HTTP Range
     this.provisionTimeout = setTimeout(() => {

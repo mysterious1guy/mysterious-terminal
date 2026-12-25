@@ -127,10 +127,10 @@ fi
 ) &`;
 
 /**
- * Construit le script d'initialisation root exécuté dans Debian 12 via ttyS0
- * derrière l'écran de chargement, avant le basculement vers l'utilisateur.
+ * Construit le contenu brut du script d'initialisation root (écrit directement
+ * dans `fs9p` sous `/.mt-init.sh` pour éviter toute saturation du buffer série ttyS0).
  */
-export function buildInitialProvisioningCommand(
+export function buildInitialProvisioningScript(
   credentials: UserCredentials,
   geometry: TerminalGeometry,
   hasNetworkRelay: boolean
@@ -142,7 +142,7 @@ export function buildInitialProvisioningCommand(
   const cols = Math.max(40, Math.min(300, Math.round(geometry.cols || 100)));
   const rows = Math.max(12, Math.min(120, Math.round(geometry.rows || 30)));
 
-  const script = `#!/bin/sh
+  return `#!/bin/sh
 set -u
 
 MT_USER=${safeUser}
@@ -329,9 +329,26 @@ stty -F /dev/ttyS0 rows ${rows} cols ${cols} 2>/dev/null || stty rows ${rows} co
 rm -f /root/.bash_history
 printf '\\n${PROVISION_OK_MARKER}\\n'
 `;
+}
 
+/**
+ * Mini-commande (< 240 octets) envoyée sur /dev/ttyS0 pour monter le disque 9p
+ * et exécuter /home/.mt-init.sh sans jamais saturer le FIFO UART 16550A ni N_TTY (4 Ko).
+ */
+export const MT_INIT_BOOTSTRAP_CMD =
+  "dmesg -n 1 2>/dev/null; echo 1 >/sys/bus/pci/rescan 2>/dev/null; modprobe virtio_pci 2>/dev/null; modprobe 9pnet_virtio 2>/dev/null; modprobe 9p 2>/dev/null; mkdir -p /home; mount -t 9p -o trans=virtio,version=9p2000.L,cache=loose host9p /home 2>/dev/null; sh /home/.mt-init.sh; rm -f /home/.mt-init.sh\n";
+
+export function buildInitialProvisioningCommand(
+  credentials: UserCredentials,
+  geometry: TerminalGeometry,
+  hasNetworkRelay: boolean
+): string {
+  const script = buildInitialProvisioningScript(
+    credentials,
+    geometry,
+    hasNetworkRelay
+  );
   const encoded = encodeUtf8ToBase64(script);
-  // Utilise un script temporaire en RAM (/run) immédiatement supprimé après exécution
   return (
     `printf '%s' ${posixSingleQuote(encoded)} | base64 -d > /run/mt-init.sh` +
     ` && chmod 700 /run/mt-init.sh && sh /run/mt-init.sh; rm -f /run/mt-init.sh\n`
