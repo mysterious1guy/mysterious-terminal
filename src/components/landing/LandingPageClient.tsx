@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   ArrowRight,
+  Cloud,
   Cpu,
   Download,
   Eye,
@@ -36,6 +37,11 @@ import { FeedbackModal } from "@/components/feedback/FeedbackModal";
 import { ConfirmDeleteSessionModal } from "@/components/storage/ConfirmDeleteSessionModal";
 import { StorageUpdateModal } from "@/components/storage/StorageUpdateModal";
 import { ThemeToggleButton } from "@/components/theme/ThemeToggleButton";
+import {
+  deleteHomeArchiveFromDrive,
+  loadGoogleDriveState,
+  type GoogleDriveConnectionState,
+} from "@/lib/storage/google-drive-sync";
 import {
   deleteWorkspaceSubdirOnPc,
   getLinkedPcFolder,
@@ -90,6 +96,8 @@ export function LandingPageClient() {
   const [linkedPcFolder, setLinkedPcFolder] = useState<LinkedPcFolderInfo | null>(
     null
   );
+  const [driveState, setDriveState] =
+    useState<GoogleDriveConnectionState | null>(null);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
 
   useEffect(() => {
@@ -121,6 +129,7 @@ export function LandingPageClient() {
           setSavedSession(meta);
           setSavedHome(homeMeta);
           setLinkedPcFolder(pcFolder);
+          setDriveState(loadGoogleDriveState());
         }
       })
       .finally(() => {
@@ -186,11 +195,15 @@ export function LandingPageClient() {
 
   const handleConfirmedDeleteSession = async (options: {
     deletePcFolder: boolean;
+    deleteDriveBackup: boolean;
   }) => {
     const targetUser =
       savedSession?.username || savedHome?.username || username;
     if (options.deletePcFolder) {
       await deleteWorkspaceSubdirOnPc(targetUser);
+    }
+    if (options.deleteDriveBackup) {
+      await deleteHomeArchiveFromDrive(targetUser);
     }
     await Promise.all([
       opfsStorage.clearSavedSession(),
@@ -577,6 +590,14 @@ export function LandingPageClient() {
                 <ArrowRight className="w-4 h-4" />
               </button>
 
+              {driveState && !driveState.needsReconnect && (
+                <p className="flex items-center gap-1.5 text-[11px] font-medium text-sky-500 bg-sky-500/10 border border-sky-500/30 rounded-lg px-3 py-2">
+                  <Cloud className="w-3.5 h-3.5 shrink-0" />
+                  Google Drive connecté ({driveState.email || "compte actif"}) —
+                  vos fichiers seront restaurés automatiquement.
+                </p>
+              )}
+
               <p className="flex items-center gap-1.5 text-[11px] text-[var(--text-muted)]">
                 <ShieldCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
                 Calcul 100% client (zéro compte, zéro base de données, zéro
@@ -628,8 +649,11 @@ export function LandingPageClient() {
 
       <StorageUpdateModal
         username={savedSession?.username || savedHome?.username || username}
+        returnPath="/"
         alreadyLinkedFolder={linkedPcFolder}
+        alreadyConnectedDrive={driveState}
         onLinkedFolder={(info) => setLinkedPcFolder(info)}
+        onConnectedDrive={(conn) => setDriveState(conn)}
       />
 
       <ConfirmDeleteSessionModal
@@ -645,6 +669,9 @@ export function LandingPageClient() {
         }
         pcWorkspaceFolderName={
           linkedPcFolder ? linkedPcFolder.workspaceFolderName : null
+        }
+        driveConnectedEmail={
+          driveState && !driveState.needsReconnect ? driveState.email : null
         }
         onCancel={() => setConfirmDeleteOpen(false)}
         onConfirm={handleConfirmedDeleteSession}

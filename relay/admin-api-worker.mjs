@@ -17,6 +17,22 @@ const ALLOWED_EXACT_ORIGINS = new Set([
 
 const ONLINE_WINDOW_MS = 65_000; // Considéré "en direct" si signal reçu dans les 65 dernières secondes
 const TOKEN_TTL_MS = 24 * 60 * 60 * 1000; // Session admin valable 24h
+const ALLOWED_REDIRECT_URIS = new Set([
+  "https://simple-vm.vercel.app/auth/google-drive/callback",
+  "https://mysterious-terminal.vercel.app/auth/google-drive/callback",
+  "http://localhost:3000/auth/google-drive/callback",
+  "http://127.0.0.1:3000/auth/google-drive/callback",
+]);
+
+function isAllowedRedirectUri(uri) {
+  if (!uri || typeof uri !== "string") return false;
+  if (ALLOWED_REDIRECT_URIS.has(uri)) return true;
+  if (/^https:\/\/simple-[a-z0-9-]+-mysterious12\.vercel\.app\/auth\/google-drive\/callback$/.test(uri)) {
+    return true;
+  }
+  return false;
+}
+
 const ALLOWED_CATEGORIES = new Set(["improvement", "bug", "feature", "other"]);
 const ALLOWED_STATUSES = new Set(["new", "read", "resolved"]);
 
@@ -291,6 +307,130 @@ export default {
       return jsonResponse(request, {
         ok: true,
         id: res.meta?.last_row_id ?? null,
+      });
+    }
+
+    // =========================================================================
+    // 2b. GOOGLE DRIVE OAUTH 2.0 + PKCE (POST /api/gdrive/exchange & /refresh)
+    // =========================================================================
+    if (path === "/api/gdrive/exchange" && request.method === "POST") {
+      if (!env.GOOGLE_DRIVE_CLIENT_ID || !env.GOOGLE_DRIVE_CLIENT_SECRET) {
+        return jsonResponse(
+          request,
+          { ok: false, error: "Google Drive OAuth n'est pas encore activé côté serveur." },
+          503
+        );
+      }
+      let body;
+      try {
+        body = await request.json();
+      } catch {
+        return jsonResponse(request, { ok: false, error: "JSON invalide" }, 400);
+      }
+      const code = cleanStr(body.code, 2048);
+      const codeVerifier = cleanStr(body.codeVerifier, 256);
+      const redirectUri = cleanStr(body.redirectUri, 256);
+      if (!code || !codeVerifier || !isAllowedRedirectUri(redirectUri)) {
+        return jsonResponse(request, { ok: false, error: "Paramètres OAuth invalides." }, 400);
+      }
+
+      const formBody = new URLSearchParams({
+        client_id: env.GOOGLE_DRIVE_CLIENT_ID,
+        client_secret: env.GOOGLE_DRIVE_CLIENT_SECRET,
+        code,
+        code_verifier: codeVerifier,
+        redirect_uri: redirectUri,
+        grant_type: "authorization_code",
+      });
+
+      const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: formBody.toString(),
+      });
+      const tokenJson = await tokenRes.json().catch(() => ({}));
+      if (!tokenRes.ok || !tokenJson.access_token) {
+        return jsonResponse(
+          request,
+          {
+            ok: false,
+            error: tokenJson.error_description || tokenJson.error || "Échec de l'échange OAuth Google.",
+          },
+          400
+        );
+      }
+
+      // Récupère l'adresse email affichée à l'utilisateur
+      let email = "";
+      try {
+        const infoRes = await fetch("https://www.googleapis.com/oauth2/v2/userinfo", {
+          headers: { Authorization: `Bearer ${tokenJson.access_token}` },
+        });
+        if (infoRes.ok) {
+          const infoJson = await infoRes.json();
+          if (typeof infoJson.email === "string") email = infoJson.email;
+        }
+      } catch {
+        // Non bloquant
+      }
+
+      return jsonResponse(request, {
+        ok: true,
+        accessToken: tokenJson.access_token,
+        refreshToken: tokenJson.refresh_token || "",
+        expiresIn: Number(tokenJson.expires_in) || 3500,
+        email,
+      });
+    }
+
+    if (path === "/api/gdrive/refresh" && request.method === "POST") {
+      if (!env.GOOGLE_DRIVE_CLIENT_ID || !env.GOOGLE_DRIVE_CLIENT_SECRET) {
+        return jsonResponse(
+          request,
+          { ok: false, error: "Google Drive OAuth n'est pas encore activé côté serveur." },
+          503
+        );
+      }
+      let body;
+      try {
+        body = await request.json();
+      } catch {
+        return jsonResponse(request, { ok: false, error: "JSON invalide" }, 400);
+      }
+      const refreshToken = cleanStr(body.refreshToken, 2048);
+      if (!refreshToken) {
+        return jsonResponse(request, { ok: false, error: "refreshToken manquant." }, 400);
+      }
+
+      const formBody = new URLSearchParams({
+        client_id: env.GOOGLE_DRIVE_CLIENT_ID,
+        client_secret: env.GOOGLE_DRIVE_CLIENT_SECRET,
+        refresh_token: refreshToken,
+        grant_type: "refresh_token",
+      });
+
+      const tokenRes = await fetch("https://oauth2.googleapis.com/token", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: formBody.toString(),
+      });
+      const tokenJson = await tokenRes.json().catch(() => ({}));
+      if (!tokenRes.ok || !tokenJson.access_token) {
+        return jsonResponse(
+          request,
+          {
+            ok: false,
+            revoked: tokenJson.error === "invalid_grant",
+            error: tokenJson.error_description || tokenJson.error || "Impossible de renouveler la session Google Drive.",
+          },
+          401
+        );
+      }
+
+      return jsonResponse(request, {
+        ok: true,
+        accessToken: tokenJson.access_token,
+        expiresIn: Number(tokenJson.expires_in) || 3500,
       });
     }
 

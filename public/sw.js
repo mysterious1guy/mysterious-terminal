@@ -7,9 +7,9 @@
  * Les images disque Debian lourdes (>50 Mo) et snapshots sont gérés dans OPFS.
  */
 
-const CACHE_VERSION = "mt-shell-v15";
+const CACHE_VERSION = "mt-shell-v16";
 const V86_CACHE = "mt-v86-runtime-v2";
-const RUNTIME_CACHE = "mt-runtime-v15";
+const RUNTIME_CACHE = "mt-runtime-v16";
 
 const PRECACHE_SHELL = [
   "/",
@@ -80,9 +80,8 @@ self.addEventListener("fetch", (event) => {
 
   const url = new URL(request.url);
 
-  // Ne jamais intercepter les requêtes cross-origin (CDN images Debian / relais / DoH) :
-  // les assets lourds sont téléchargés en streaming et stockés dans OPFS.
-  if (url.origin !== self.location.origin) {
+  // Ne jamais intercepter les requêtes cross-origin ni les callbacks OAuth (/auth/*)
+  if (url.origin !== self.location.origin || url.pathname.startsWith("/auth/")) {
     return;
   }
 

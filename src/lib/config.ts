@@ -55,3 +55,6 @@ export const DEFAULT_CREDENTIALS = {
 export const ADMIN_API_URL =
   process.env.NEXT_PUBLIC_ADMIN_API_URL?.trim() ||
   "https://simple-vm-admin-api.mysterious1guy.workers.dev";
+
+export const GOOGLE_DRIVE_CLIENT_ID =
+  process.env.NEXT_PUBLIC_GOOGLE_DRIVE_CLIENT_ID?.trim() || "";

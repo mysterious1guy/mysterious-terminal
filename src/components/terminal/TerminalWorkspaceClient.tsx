@@ -27,6 +27,16 @@ import {
   opfsStorage,
 } from "@/lib/storage/opfs-storage";
 import {
+  connectGoogleDrive,
+  deleteHomeArchiveFromDrive,
+  disconnectGoogleDrive,
+  downloadHomeArchiveFromDrive,
+  isGoogleDriveConfigured,
+  loadGoogleDriveState,
+  uploadHomeArchiveToDrive,
+  type GoogleDriveConnectionState,
+} from "@/lib/storage/google-drive-sync";
+import {
   deleteWorkspaceSubdirOnPc,
   ensurePcFolderPermission,
   getLinkedPcFolder,
@@ -137,10 +147,15 @@ export default function TerminalWorkspaceClient() {
   );
   const [pcSyncBusy, setPcSyncBusy] = useState(false);
   const [pcSyncFeedback, setPcSyncFeedback] = useState<string | null>(null);
+  const [driveConfigured, setDriveConfigured] = useState(false);
+  const [driveState, setDriveState] =
+    useState<GoogleDriveConnectionState | null>(null);
+  const [driveBusy, setDriveBusy] = useState(false);
+  const [driveFeedback, setDriveFeedback] = useState<string | null>(null);
   const [viewportHeight, setViewportHeight] = useState<number | null>(null);
   const [isVirtualKeyboardOpen, setIsVirtualKeyboardOpen] = useState(false);
 
-  // Détecte le support File System Access API et recharge un éventuel dossier PC lié
+  // Détecte le support PC Folder + Google Drive et recharge les liaisons enregistrées
   useEffect(() => {
     const supported = isPcFolderSyncSupported();
     setPcSyncSupported(supported);
@@ -149,6 +164,28 @@ export default function TerminalWorkspaceClient() {
         if (info) setLinkedPcFolder(info);
       });
     }
+    setDriveConfigured(isGoogleDriveConfigured());
+    setDriveState(loadGoogleDriveState());
+  }, [credentials.username]);
+
+  // Synchronise automatiquement vers Google Drive dès que la connexion Internet revient
+  useEffect(() => {
+    const onBackOnline = async () => {
+      const currentDrive = loadGoogleDriveState();
+      if (!currentDrive || currentDrive.needsReconnect) return;
+      const savedHome = await opfsStorage.loadUserHomeArchive();
+      if (savedHome?.buffer) {
+        const res = await uploadHomeArchiveToDrive(
+          credentials.username,
+          savedHome.buffer
+        );
+        if (res.ok) {
+          setDriveState(loadGoogleDriveState());
+        }
+      }
+    };
+    window.addEventListener("online", onBackOnline);
+    return () => window.removeEventListener("online", onBackOnline);
   }, [credentials.username]);
 
   // Adaptation temps réel au viewport mobile & au clavier virtuel (iOS/Android visualViewport)
@@ -563,8 +600,8 @@ export default function TerminalWorkspaceClient() {
           }
         }
 
-        // Restaure automatiquement l'archive /home sauvegardée dans OPFS (fichiers + .bash_history)
-        // lors d'une mise à jour forcée ou reprise, sauf si l'utilisateur a explicitement réinitialisé.
+        // Restaure automatiquement l'archive /home sauvegardée (OPFS local en priorité, puis Google Drive
+        // si l'utilisateur démarre sur un nouvel appareil ou après réinstallation)
         let homeArchiveBuffer: ArrayBuffer | undefined;
         if (params.restoreHomeArchive !== false) {
           const savedHome = await opfsStorage.loadUserHomeArchive();
@@ -575,6 +612,21 @@ export default function TerminalWorkspaceClient() {
               savedHome.metadata.username === effectiveCredentials.username)
           ) {
             homeArchiveBuffer = savedHome.buffer;
+          } else {
+            const currentDrive = loadGoogleDriveState();
+            if (currentDrive && !currentDrive.needsReconnect) {
+              setStatusDetail("Restauration de vos fichiers depuis Google Drive...");
+              const fromDrive = await downloadHomeArchiveFromDrive(
+                effectiveCredentials.username
+              );
+              if (fromDrive?.buffer) {
+                homeArchiveBuffer = fromDrive.buffer;
+                await opfsStorage.saveUserHomeArchive(fromDrive.buffer, {
+                  username: effectiveCredentials.username,
+                  hostname: effectiveCredentials.hostname,
+                });
+              }
+            }
           }
         }
 
@@ -656,7 +708,24 @@ export default function TerminalWorkspaceClient() {
         });
         setLastSavedAt(meta.updatedAt);
 
-        // 3. Synchronisation 100% AUTOMATIQUE vers le sous-dossier dédié SimpleVM-<user> sur le PC (si autorisé)
+        // 3. Synchronisation 100% AUTOMATIQUE vers Google Drive (si connecté & en ligne)
+        const currentDrive = loadGoogleDriveState();
+        let syncedToDrive = false;
+        if (
+          homeArchive &&
+          homeArchive.byteLength > 0 &&
+          currentDrive &&
+          !currentDrive.needsReconnect
+        ) {
+          const driveRes = await uploadHomeArchiveToDrive(
+            credentials.username,
+            homeArchive
+          );
+          syncedToDrive = driveRes.ok;
+          setDriveState(loadGoogleDriveState());
+        }
+
+        // 4. Synchronisation 100% AUTOMATIQUE vers le sous-dossier dédié SimpleVM-<user> sur le PC (si autorisé)
         if (linkedPcFolder?.granted) {
           const subdir = await getWorkspaceSubdirHandle(
             linkedPcFolder.parentHandle,
@@ -675,9 +744,11 @@ export default function TerminalWorkspaceClient() {
 
         if (!silent) {
           flashFeedback(
-            linkedPcFolder?.granted
-              ? `Sauvegardé automatiquement dans ${linkedPcFolder.workspaceFolderName}`
-              : "Session & fichiers sauvegardés automatiquement"
+            syncedToDrive
+              ? "Sauvegardé automatiquement (local + Google Drive)"
+              : linkedPcFolder?.granted
+                ? `Sauvegardé automatiquement dans ${linkedPcFolder.workspaceFolderName}`
+                : "Session & fichiers sauvegardés automatiquement"
           );
         }
       } catch (err) {
@@ -804,6 +875,67 @@ export default function TerminalWorkspaceClient() {
       setPcSyncBusy(false);
     }
   }, [flashFeedback, hydrateAndSyncPcFolder, linkedPcFolder]);
+
+  // Synchronisation automatique immédiate juste après connexion Google Drive
+  const syncAfterDriveConnected = useCallback(
+    async (conn: GoogleDriveConnectionState) => {
+      setDriveState(conn);
+      if (!controllerRef.current || status !== "ready") return;
+      try {
+        // 1. Si une sauvegarde existe déjà sur le Drive (ex. venant d'un autre appareil), l'importe automatiquement
+        const existing = await downloadHomeArchiveFromDrive(credentials.username);
+        if (existing?.buffer) {
+          await controllerRef.current
+            .importHomeArchive(credentials.username, existing.buffer, true)
+            .catch(() => undefined);
+          triggerFilesRefresh();
+        }
+        // 2. Sauvegarde immédiatement l'état courant sur Google Drive
+        const fresh = await controllerRef.current
+          .exportHomeArchive(credentials.username, true)
+          .catch(() => null);
+        if (fresh && fresh.byteLength > 0) {
+          await opfsStorage.saveUserHomeArchive(fresh, {
+            username: credentials.username,
+            hostname: credentials.hostname,
+          });
+          await uploadHomeArchiveToDrive(credentials.username, fresh);
+          setDriveState(loadGoogleDriveState());
+        }
+      } catch {
+        // Silencieux : ne bloque jamais la session
+      }
+    },
+    [credentials.hostname, credentials.username, status, triggerFilesRefresh]
+  );
+
+  const handleConnectDrive = useCallback(async () => {
+    setDriveBusy(true);
+    setDriveFeedback(null);
+    try {
+      const res = await connectGoogleDrive("/terminal");
+      if (res.redirected || res.cancelled) return;
+      if (!res.ok || !res.connection) {
+        setDriveFeedback(
+          res.error || "Impossible de connecter Google Drive."
+        );
+        return;
+      }
+      await syncAfterDriveConnected(res.connection);
+      const msg = `Google Drive connecté (${res.connection.email || "compte vérifié"}) · synchro auto active`;
+      setDriveFeedback(msg);
+      flashFeedback(msg);
+    } finally {
+      setDriveBusy(false);
+    }
+  }, [flashFeedback, syncAfterDriveConnected]);
+
+  const handleDisconnectDrive = useCallback(() => {
+    disconnectGoogleDrive();
+    setDriveState(null);
+    setDriveFeedback("Google Drive déconnecté (sauvegarde locale conservée).");
+    flashFeedback("Google Drive déconnecté");
+  }, [flashFeedback]);
 
   const handleUnlinkPcFolder = useCallback(async () => {
     await unlinkPcFolder();
@@ -959,9 +1091,15 @@ export default function TerminalWorkspaceClient() {
   );
 
   const handleResetMachine = useCallback(
-    async (options: { deletePcFolder: boolean }) => {
+    async (options: {
+      deletePcFolder: boolean;
+      deleteDriveBackup: boolean;
+    }) => {
       if (options.deletePcFolder) {
         await deleteWorkspaceSubdirOnPc(credentials.username);
+      }
+      if (options.deleteDriveBackup) {
+        await deleteHomeArchiveFromDrive(credentials.username);
       }
       await Promise.all([
         opfsStorage.clearSavedSession(),
@@ -992,9 +1130,15 @@ export default function TerminalWorkspaceClient() {
   );
 
   const handlePurgeAllCache = useCallback(
-    async (options: { deletePcFolder: boolean }) => {
+    async (options: {
+      deletePcFolder: boolean;
+      deleteDriveBackup: boolean;
+    }) => {
       if (options.deletePcFolder) {
         await deleteWorkspaceSubdirOnPc(credentials.username);
+      }
+      if (options.deleteDriveBackup) {
+        await deleteHomeArchiveFromDrive(credentials.username);
       }
       if (controllerRef.current) {
         await controllerRef.current.destroy();
@@ -1760,6 +1904,14 @@ export default function TerminalWorkspaceClient() {
         onHotUpdatePasswords={handleHotUpdatePasswords}
         onSaveRelayConfig={handleSaveRelayConfig}
         onSaveSession={() => handleSaveSession(false)}
+        driveConfigured={driveConfigured}
+        driveEmail={driveState?.email ?? null}
+        driveNeedsReconnect={Boolean(driveState?.needsReconnect)}
+        driveLastSyncedAt={driveState?.lastSyncedAt ?? null}
+        driveBusy={driveBusy}
+        driveFeedback={driveFeedback}
+        onConnectDrive={handleConnectDrive}
+        onDisconnectDrive={handleDisconnectDrive}
         pcSyncSupported={pcSyncSupported}
         linkedPcFolderLabel={
           linkedPcFolder
@@ -1777,13 +1929,18 @@ export default function TerminalWorkspaceClient() {
         onPurgeAllCache={handlePurgeAllCache}
       />
 
-      {/* Annonce unique de mise à jour du stockage durable + proposition 1-clic dossier PC */}
+      {/* Annonce unique de mise à jour du stockage durable + proposition Google Drive / dossier PC */}
       <StorageUpdateModal
         username={credentials.username}
+        returnPath="/terminal"
         alreadyLinkedFolder={linkedPcFolder}
+        alreadyConnectedDrive={driveState}
         onLinkedFolder={(info) => {
           setLinkedPcFolder(info);
           void hydrateAndSyncPcFolder(info);
+        }}
+        onConnectedDrive={(conn) => {
+          void syncAfterDriveConnected(conn);
         }}
       />
 

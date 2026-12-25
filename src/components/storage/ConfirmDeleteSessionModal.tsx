@@ -9,8 +9,12 @@ interface ConfirmDeleteSessionModalProps {
   description: string;
   confirmKeyword: string;
   pcWorkspaceFolderName?: string | null;
+  driveConnectedEmail?: string | null;
   onCancel: () => void;
-  onConfirm: (options: { deletePcFolder: boolean }) => Promise<void> | void;
+  onConfirm: (options: {
+    deletePcFolder: boolean;
+    deleteDriveBackup: boolean;
+  }) => Promise<void> | void;
 }
 
 export function ConfirmDeleteSessionModal({
@@ -19,17 +23,20 @@ export function ConfirmDeleteSessionModal({
   description,
   confirmKeyword,
   pcWorkspaceFolderName,
+  driveConnectedEmail,
   onCancel,
   onConfirm,
 }: ConfirmDeleteSessionModalProps) {
   const [typed, setTyped] = useState("");
   const [deletePcFolder, setDeletePcFolder] = useState(Boolean(pcWorkspaceFolderName));
+  const [deleteDriveBackup, setDeleteDriveBackup] = useState(false);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     if (open) {
       setTyped("");
       setDeletePcFolder(Boolean(pcWorkspaceFolderName));
+      setDeleteDriveBackup(false);
       setBusy(false);
     }
   }, [open, pcWorkspaceFolderName]);
@@ -44,7 +51,10 @@ export function ConfirmDeleteSessionModal({
     if (!matches || busy) return;
     setBusy(true);
     try {
-      await onConfirm({ deletePcFolder: Boolean(pcWorkspaceFolderName && deletePcFolder) });
+      await onConfirm({
+        deletePcFolder: Boolean(pcWorkspaceFolderName && deletePcFolder),
+        deleteDriveBackup: Boolean(driveConnectedEmail && deleteDriveBackup),
+      });
     } finally {
       setBusy(false);
     }
@@ -97,6 +107,22 @@ export function ConfirmDeleteSessionModal({
                 Supprimer également le dossier de travail{" "}
                 <code className="font-terminal font-bold">{pcWorkspaceFolderName}</code>{" "}
                 sur mon ordinateur.
+              </span>
+            </label>
+          )}
+
+          {driveConnectedEmail && (
+            <label className="flex items-start gap-2.5 rounded-xl border border-red-500/30 bg-red-500/5 p-3 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={deleteDriveBackup}
+                onChange={(e) => setDeleteDriveBackup(e.target.checked)}
+                className="mt-0.5 accent-red-600"
+              />
+              <span className="text-xs text-[var(--text-primary)] leading-relaxed">
+                Supprimer également ma sauvegarde dans Google Drive (
+                <code className="font-terminal font-bold">SIMPLE VM</code> ·{" "}
+                {driveConnectedEmail}).
               </span>
             </label>
           )}

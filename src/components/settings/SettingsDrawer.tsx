@@ -4,6 +4,8 @@ import { useEffect, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
+  Cloud,
+  CloudOff,
   FolderCheck,
   FolderPlus,
   HardDrive,
@@ -63,6 +65,14 @@ interface SettingsDrawerProps {
     restartNow: boolean
   ) => void;
   onSaveSession: () => Promise<void>;
+  driveConfigured: boolean;
+  driveEmail: string | null;
+  driveNeedsReconnect: boolean;
+  driveLastSyncedAt: string | null;
+  driveBusy: boolean;
+  driveFeedback: string | null;
+  onConnectDrive: () => Promise<void>;
+  onDisconnectDrive: () => void;
   pcSyncSupported: boolean;
   linkedPcFolderLabel: string | null;
   linkedPcWorkspaceName: string | null;
@@ -72,8 +82,14 @@ interface SettingsDrawerProps {
   onLinkPcFolder: () => Promise<void>;
   onReactivatePcFolder: () => Promise<void>;
   onUnlinkPcFolder: () => Promise<void>;
-  onResetMachine: (options: { deletePcFolder: boolean }) => Promise<void>;
-  onPurgeAllCache: (options: { deletePcFolder: boolean }) => Promise<void>;
+  onResetMachine: (options: {
+    deletePcFolder: boolean;
+    deleteDriveBackup: boolean;
+  }) => Promise<void>;
+  onPurgeAllCache: (options: {
+    deletePcFolder: boolean;
+    deleteDriveBackup: boolean;
+  }) => Promise<void>;
 }
 
 export function SettingsDrawer({
@@ -91,6 +107,14 @@ export function SettingsDrawer({
   onHotUpdatePasswords,
   onSaveRelayConfig,
   onSaveSession,
+  driveConfigured,
+  driveEmail,
+  driveNeedsReconnect,
+  driveLastSyncedAt,
+  driveBusy,
+  driveFeedback,
+  onConnectDrive,
+  onDisconnectDrive,
   pcSyncSupported,
   linkedPcFolderLabel,
   linkedPcWorkspaceName,
@@ -565,6 +589,67 @@ export function SettingsDrawer({
                 </div>
               </div>
 
+              {/* Google Drive personnel (100% automatique, PC & Mobile) */}
+              {driveConfigured && (
+                <div className="pt-2.5 border-t border-emerald-500/20 space-y-2">
+                  {driveEmail && !driveNeedsReconnect ? (
+                    <>
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="flex items-center gap-1.5 font-semibold text-sky-500 truncate">
+                          <Cloud className="w-4 h-4 shrink-0" />
+                          <span className="truncate">{driveEmail}</span>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={onDisconnectDrive}
+                          disabled={driveBusy}
+                          className="shrink-0 inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)] hover:text-red-500 cursor-pointer"
+                          title="Déconnecter Google Drive"
+                        >
+                          <CloudOff className="w-3 h-3" />
+                          Déconnecter
+                        </button>
+                      </div>
+                      <p className="text-[11px] text-[var(--text-muted)]">
+                        Synchro automatique active dans le dossier{" "}
+                        <code className="font-terminal">SIMPLE VM</code> de votre
+                        Google Drive
+                        {driveLastSyncedAt
+                          ? ` · dernière synchro ${new Date(
+                              driveLastSyncedAt
+                            ).toLocaleTimeString("fr-FR", {
+                              hour: "2-digit",
+                              minute: "2-digit",
+                            })}`
+                          : ""}.
+                      </p>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => void onConnectDrive()}
+                      disabled={driveBusy}
+                      className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white px-3 py-2 text-xs font-bold transition-colors cursor-pointer"
+                    >
+                      {driveBusy ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Cloud className="w-3.5 h-3.5" />
+                      )}
+                      {driveNeedsReconnect && driveEmail
+                        ? `Reconnecter Google Drive (${driveEmail})`
+                        : "Connecter mon Google Drive (15 Go)"}
+                    </button>
+                  )}
+
+                  {driveFeedback && (
+                    <p className="text-[11px] text-sky-500 bg-[var(--bg-primary)] border border-sky-500/30 rounded-lg px-2.5 py-1.5">
+                      {driveFeedback}
+                    </p>
+                  )}
+                </div>
+              )}
+
               {/* État du dossier réel sur l'ordinateur (100% automatique si autorisé) */}
               {pcSyncSupported && (
                 <div className="pt-2.5 border-t border-emerald-500/20 space-y-2">
@@ -711,6 +796,9 @@ export function SettingsDrawer({
         }
         confirmKeyword={currentUsername}
         pcWorkspaceFolderName={linkedPcWorkspaceName}
+        driveConnectedEmail={
+          driveEmail && !driveNeedsReconnect ? driveEmail : null
+        }
         onCancel={() => setDangerModal(null)}
         onConfirm={async (opts) => {
           const mode = dangerModal;
