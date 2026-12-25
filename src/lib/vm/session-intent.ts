@@ -1,5 +1,6 @@
 import type {
   NetworkRelayType,
+  StoragePreferenceMode,
   UserCredentials,
   VMLaunchIntent,
 } from "@/types/vm";
@@ -7,6 +8,29 @@ import { DEFAULT_CREDENTIALS } from "@/lib/config";
 
 const LAUNCH_INTENT_KEY = "mt_launch_intent_v1";
 const PREFS_KEY = "mt_user_prefs_v1";
+export const STORAGE_CHOICE_KEY = "mt_storage_choice_v2";
+
+export function loadStoredStorageChoice(): StoragePreferenceMode | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(STORAGE_CHOICE_KEY);
+    if (raw === "pc-folder" || raw === "google-drive") return raw;
+    if (raw === "browser-2gb" || raw === "browser") return "browser";
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveStoredStorageChoice(mode: StoragePreferenceMode): void {
+  if (typeof window === "undefined") return;
+  try {
+    const val = mode === "browser" ? "browser-2gb" : mode;
+    window.localStorage.setItem(STORAGE_CHOICE_KEY, val);
+  } catch {
+    // Ignore storage errors
+  }
+}
 
 export interface StoredUserPreferences {
   username: string;
@@ -203,6 +227,7 @@ export function loadLaunchIntent(): VMLaunchIntent {
           parsed.credentials?.rootPassword || fallbackCredentials.rootPassword,
       },
       resumeSavedSession: Boolean(parsed.resumeSavedSession),
+      storageMode: parsed.storageMode ?? loadStoredStorageChoice() ?? undefined,
       customImageUrl: parsed.customImageUrl ?? (prefs.customImageUrl || undefined),
       customStateUrl: parsed.customStateUrl ?? (prefs.customStateUrl || undefined),
       customRelayUrl: parsed.customRelayUrl ?? (prefs.customRelayUrl || undefined),

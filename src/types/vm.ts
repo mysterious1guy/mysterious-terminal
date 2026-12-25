@@ -2,6 +2,22 @@ export type NetworkRelayType = "wisp" | "ws" | "fetch";
 
 export type AppThemeMode = "light" | "dark";
 
+export type StoragePreferenceMode = "browser" | "pc-folder" | "google-drive";
+
+export interface StorageAlertState {
+  level: "warning" | "error";
+  code:
+    | "DRIVE_FULL"
+    | "DISK_FULL"
+    | "BROWSER_FULL"
+    | "BROWSER_NEAR_FULL"
+    | "PERMISSION_LOST"
+    | "DRIVE_AUTH_EXPIRED"
+    | "OFFLINE_PENDING";
+  title: string;
+  message: string;
+}
+
 export interface UserCredentials {
   username: string;
   hostname: string;
@@ -81,6 +97,7 @@ export interface StorageUsageReport {
 export interface VMLaunchIntent {
   credentials: UserCredentials;
   resumeSavedSession: boolean;
+  storageMode?: StoragePreferenceMode;
   customImageUrl?: string;
   customStateUrl?: string;
   customRelayUrl?: string;

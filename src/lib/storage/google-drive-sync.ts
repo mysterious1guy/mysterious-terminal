@@ -586,25 +586,177 @@ async function findBackupFileInFolder(
   return null;
 }
 
+export type DriveSyncErrorCode =
+  | "DRIVE_FULL"
+  | "AUTH_EXPIRED"
+  | "OFFLINE"
+  | "TOO_LARGE"
+  | "NETWORK"
+  | "API_ERROR";
+
+export interface DriveQuotaInfo {
+  limitBytes: number;
+  usageBytes: number;
+  availableBytes: number;
+  percentUsed: number;
+}
+
+export interface DriveUploadResult {
+  ok: boolean;
+  syncedAt?: string;
+  errorCode?: DriveSyncErrorCode;
+  errorMessage?: string;
+}
+
+/**
+ * Récupère le quota réel (utilisé / total) du Google Drive connecté.
+ */
+export async function getGoogleDriveQuota(): Promise<DriveQuotaInfo | null> {
+  try {
+    const res = await driveFetch(
+      "https://www.googleapis.com/drive/v3/about?fields=storageQuota"
+    );
+    if (!res || !res.ok) return null;
+    const json = (await res.json().catch(() => ({}))) as {
+      storageQuota?: {
+        limit?: string;
+        usage?: string;
+      };
+    };
+    const limitBytes = Number.parseInt(json.storageQuota?.limit || "0", 10) || 0;
+    const usageBytes = Number.parseInt(json.storageQuota?.usage || "0", 10) || 0;
+    if (limitBytes <= 0) return null;
+    const availableBytes = Math.max(0, limitBytes - usageBytes);
+    const percentUsed = Math.min(100, Math.round((usageBytes / limitBytes) * 100));
+    return { limitBytes, usageBytes, availableBytes, percentUsed };
+  } catch {
+    return null;
+  }
+}
+
+async function classifyDriveFailure(
+  res: Response | null
+): Promise<{ errorCode: DriveSyncErrorCode; errorMessage: string }> {
+  if (!res) {
+    const current = loadGoogleDriveState();
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      return {
+        errorCode: "OFFLINE",
+        errorMessage:
+          "Hors ligne : vos fichiers restent sauvegardés localement et seront envoyés sur Google Drive dès le retour d'Internet.",
+      };
+    }
+    if (current?.needsReconnect) {
+      return {
+        errorCode: "AUTH_EXPIRED",
+        errorMessage:
+          "Votre session Google Drive a expiré. Reconnectez votre compte dans Paramètres (vos fichiers locaux sont intacts).",
+      };
+    }
+    return {
+      errorCode: "NETWORK",
+      errorMessage:
+        "Google Drive temporairement injoignable. Vos fichiers restent sauvegardés localement.",
+    };
+  }
+
+  let reason = "";
+  let apiMsg = "";
+  try {
+    const body = (await res.clone().json()) as {
+      error?: {
+        message?: string;
+        errors?: Array<{ reason?: string; message?: string }>;
+      };
+    };
+    reason = body.error?.errors?.[0]?.reason || "";
+    apiMsg = body.error?.message || body.error?.errors?.[0]?.message || "";
+  } catch {
+    // Ignore non-JSON error body
+  }
+
+  const combined = `${reason} ${apiMsg}`.toLowerCase();
+  if (
+    res.status === 507 ||
+    combined.includes("storagequotaexceeded") ||
+    combined.includes("quotaexceeded") ||
+    combined.includes("storage quota") ||
+    combined.includes("insufficient storage")
+  ) {
+    return {
+      errorCode: "DRIVE_FULL",
+      errorMessage:
+        "Votre Google Drive est plein (espace de stockage dépassé). Vos fichiers restent sauvegardés dans le navigateur : libérez de l'espace sur Google Drive ou basculez vers le dossier PC / navigateur.",
+    };
+  }
+
+  if (res.status === 413) {
+    return {
+      errorCode: "TOO_LARGE",
+      errorMessage:
+        "L'archive /home est trop volumineuse pour l'envoi direct sur Google Drive. Supprimez les gros fichiers temporaires ou utilisez un dossier PC.",
+    };
+  }
+
+  if (res.status === 401) {
+    const current = loadGoogleDriveState();
+    if (current) {
+      saveGoogleDriveState({ ...current, needsReconnect: true });
+    }
+    return {
+      errorCode: "AUTH_EXPIRED",
+      errorMessage:
+        "Autorisation Google Drive expirée ou révoquée. Cliquez sur Reconnecter Google Drive dans Paramètres.",
+    };
+  }
+
+  return {
+    errorCode: "API_ERROR",
+    errorMessage:
+      apiMsg || `Erreur Google Drive (HTTP ${res.status}). Sauvegarde locale conservée.`,
+  };
+}
+
 /**
  * Enregistre ou met à jour `SIMPLE VM/simple-vm-home-<user>.tar.gz` sur le Drive de l'utilisateur
- * sans créer de doublons et sans jamais lever d'erreur bloquante.
+ * sans créer de doublons, avec détection explicite des quotas pleins (storageQuotaExceeded),
+ * perte de réseau et expiration de session.
  */
 export async function uploadHomeArchiveToDrive(
   username: string,
   archiveBuffer: ArrayBuffer
-): Promise<{ ok: boolean; syncedAt?: string }> {
+): Promise<DriveUploadResult> {
   try {
-    if (
-      !archiveBuffer ||
-      archiveBuffer.byteLength === 0 ||
-      (typeof navigator !== "undefined" && !navigator.onLine)
-    ) {
-      return { ok: false };
+    if (!archiveBuffer || archiveBuffer.byteLength === 0) {
+      return { ok: false, errorCode: "API_ERROR", errorMessage: "Archive vide." };
+    }
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      return {
+        ok: false,
+        errorCode: "OFFLINE",
+        errorMessage:
+          "Hors ligne : sauvegarde locale effectuée, envoi Google Drive automatique dès le retour d'Internet.",
+      };
     }
 
     let folderId = await ensureSimpleVmFolderId(false);
-    if (!folderId) return { ok: false };
+    if (!folderId) {
+      const current = loadGoogleDriveState();
+      if (current?.needsReconnect) {
+        return {
+          ok: false,
+          errorCode: "AUTH_EXPIRED",
+          errorMessage:
+            "Session Google Drive expirée. Reconnectez votre compte dans Paramètres.",
+        };
+      }
+      return {
+        ok: false,
+        errorCode: "NETWORK",
+        errorMessage:
+          "Impossible d'accéder au dossier SIMPLE VM sur Google Drive (vérifiez votre connexion ou votre quota).",
+      };
+    }
 
     const fileName = getBackupFileName(username);
     const existing = await findBackupFileInFolder(folderId, username);
@@ -625,7 +777,13 @@ export async function uploadHomeArchiveToDrive(
     if (!uploadRes || uploadRes.status === 404) {
       if (uploadRes?.status === 404) {
         folderId = await ensureSimpleVmFolderId(true);
-        if (!folderId) return { ok: false };
+        if (!folderId) {
+          return {
+            ok: false,
+            errorCode: "API_ERROR",
+            errorMessage: "Impossible de recréer le dossier SIMPLE VM sur Google Drive.",
+          };
+        }
       }
 
       // Création multipart (métadonnées JSON + binaire gzip en une seule requête)
@@ -662,7 +820,8 @@ export async function uploadHomeArchiveToDrive(
     }
 
     if (!uploadRes || !uploadRes.ok) {
-      return { ok: false };
+      const classified = await classifyDriveFailure(uploadRes);
+      return { ok: false, ...classified };
     }
 
     const syncedAt = new Date().toISOString();
@@ -672,7 +831,12 @@ export async function uploadHomeArchiveToDrive(
     }
     return { ok: true, syncedAt };
   } catch {
-    return { ok: false };
+    return {
+      ok: false,
+      errorCode: "NETWORK",
+      errorMessage:
+        "Erreur réseau pendant la synchronisation Google Drive (sauvegarde locale conservée).",
+    };
   }
 }
 

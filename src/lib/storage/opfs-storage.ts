@@ -13,6 +13,21 @@ const IDB_STORE = "files";
 
 export const CURRENT_SESSION_VERSION = 4;
 
+export function isQuotaExceededError(err: unknown): boolean {
+  if (!err) return false;
+  if (err instanceof DOMException) {
+    if (
+      err.name === "QuotaExceededError" ||
+      err.name === "NS_ERROR_DOM_QUOTA_REACHED" ||
+      err.code === 22
+    ) {
+      return true;
+    }
+  }
+  const msg = err instanceof Error ? err.message : String(err);
+  return /quota|no space|enospc|disk full|storage full/i.test(msg);
+}
+
 export const STORAGE_FILES = {
   diskImage: "debian12-disk.img",
   diskMeta: "debian12-disk.meta.json",

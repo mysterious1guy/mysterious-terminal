@@ -36,8 +36,19 @@ import { ConfirmDeleteSessionModal } from "@/components/storage/ConfirmDeleteSes
 import type {
   HotUpdateResult,
   NetworkRelayType,
+  StorageAlertState,
   VMLifecycleStatus,
 } from "@/types/vm";
+import type { DriveQuotaInfo } from "@/lib/storage/google-drive-sync";
+
+function formatStorageSize(bytes: number): string {
+  if (bytes <= 0) return "0 o";
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} Ko`;
+  if (bytes < 1024 * 1024 * 1024) {
+    return `${(bytes / (1024 * 1024)).toFixed(1)} Mo`;
+  }
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} Go`;
+}
 
 interface SettingsDrawerProps {
   open: boolean;
@@ -69,6 +80,7 @@ interface SettingsDrawerProps {
   driveEmail: string | null;
   driveNeedsReconnect: boolean;
   driveLastSyncedAt: string | null;
+  driveQuota: DriveQuotaInfo | null;
   driveBusy: boolean;
   driveFeedback: string | null;
   onConnectDrive: () => Promise<void>;
@@ -82,6 +94,11 @@ interface SettingsDrawerProps {
   onLinkPcFolder: () => Promise<void>;
   onReactivatePcFolder: () => Promise<void>;
   onUnlinkPcFolder: () => Promise<void>;
+  onSwitchToBrowserOnly: () => Promise<void>;
+  storageAlert: StorageAlertState | null;
+  browserUsageBytes: number;
+  browserQuotaBytes: number;
+  onDismissStorageAlert: () => void;
   onResetMachine: (options: {
     deletePcFolder: boolean;
     deleteDriveBackup: boolean;
@@ -111,6 +128,7 @@ export function SettingsDrawer({
   driveEmail,
   driveNeedsReconnect,
   driveLastSyncedAt,
+  driveQuota,
   driveBusy,
   driveFeedback,
   onConnectDrive,
@@ -124,6 +142,11 @@ export function SettingsDrawer({
   onLinkPcFolder,
   onReactivatePcFolder,
   onUnlinkPcFolder,
+  onSwitchToBrowserOnly,
+  storageAlert,
+  browserUsageBytes,
+  browserQuotaBytes,
+  onDismissStorageAlert,
   onResetMachine,
   onPurgeAllCache,
 }: SettingsDrawerProps) {
@@ -567,7 +590,7 @@ export function SettingsDrawer({
             </div>
           </section>
 
-          {/* SECTION 4 : Stockage automatique (simple, fluide, zéro bouton technique) */}
+          {/* SECTION 4 : Stockage automatique & bascule libre (Drive / Disque PC / Navigateur) */}
           <section className="space-y-3">
             <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--accent-primary)] flex items-center gap-1.5">
               <HardDrive className="w-3.5 h-3.5" />
@@ -575,148 +598,268 @@ export function SettingsDrawer({
             </h3>
 
             <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/5 p-4 space-y-3.5">
-              <div className="flex items-start justify-between gap-2">
-                <div className="space-y-0.5">
-                  <p className="text-xs font-bold text-[var(--text-primary)] flex items-center gap-1.5">
-                    <ShieldCheck className="w-4 h-4 text-emerald-500 shrink-0" />
-                    Espace personnel <code>/home/{currentUsername}</code>
-                  </p>
-                  <p className="text-[11px] text-[var(--text-muted)]">
-                    Séparé du système Debian · vos fichiers et votre historique Bash
-                    sont enregistrés et restaurés automatiquement à chaque
-                    redémarrage et mise à jour.
-                  </p>
-                </div>
+              <div className="space-y-0.5">
+                <p className="text-xs font-bold text-[var(--text-primary)] flex items-center gap-1.5">
+                  <ShieldCheck className="w-4 h-4 text-emerald-500 shrink-0" />
+                  Espace personnel <code>/home/{currentUsername}</code>
+                </p>
+                <p className="text-[11px] text-[var(--text-muted)]">
+                  Basculez librement à tout moment entre votre Google Drive,
+                  votre disque PC ou le navigateur — vos fichiers et votre
+                  historique Bash suivent automatiquement.
+                </p>
               </div>
 
-              {/* Google Drive personnel (100% automatique, PC & Mobile) */}
-              {driveConfigured && (
-                <div className="pt-2.5 border-t border-emerald-500/20 space-y-2">
-                  {driveEmail && !driveNeedsReconnect ? (
-                    <>
-                      <div className="flex items-center justify-between gap-2 text-xs">
-                        <span className="flex items-center gap-1.5 font-semibold text-sky-500 truncate">
-                          <Cloud className="w-4 h-4 shrink-0" />
-                          <span className="truncate">{driveEmail}</span>
-                        </span>
-                        <button
-                          type="button"
-                          onClick={onDisconnectDrive}
-                          disabled={driveBusy}
-                          className="shrink-0 inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)] hover:text-red-500 cursor-pointer"
-                          title="Déconnecter Google Drive"
-                        >
-                          <CloudOff className="w-3 h-3" />
-                          Déconnecter
-                        </button>
-                      </div>
-                      <p className="text-[11px] text-[var(--text-muted)]">
-                        Synchro automatique active dans le dossier{" "}
-                        <code className="font-terminal">SIMPLE VM</code> de votre
-                        Google Drive
-                        {driveLastSyncedAt
-                          ? ` · dernière synchro ${new Date(
-                              driveLastSyncedAt
-                            ).toLocaleTimeString("fr-FR", {
-                              hour: "2-digit",
-                              minute: "2-digit",
-                            })}`
-                          : ""}.
-                      </p>
-                    </>
-                  ) : (
+              {/* Alerte explicite si Drive plein, disque PC plein, quota navigateur saturé ou session expirée */}
+              {storageAlert && (
+                <div
+                  className={`rounded-lg border p-3 text-[11px] space-y-1 ${
+                    storageAlert.level === "error"
+                      ? "border-red-500/50 bg-red-500/10 text-red-500"
+                      : "border-amber-500/50 bg-amber-500/10 text-amber-500"
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <span className="font-bold flex items-center gap-1.5">
+                      <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                      {storageAlert.title}
+                    </span>
                     <button
                       type="button"
-                      onClick={() => void onConnectDrive()}
-                      disabled={driveBusy}
-                      className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white px-3 py-2 text-xs font-bold transition-colors cursor-pointer"
+                      onClick={onDismissStorageAlert}
+                      className="opacity-70 hover:opacity-100 cursor-pointer"
+                      aria-label="Fermer l'alerte stockage"
                     >
-                      {driveBusy ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <Cloud className="w-3.5 h-3.5" />
-                      )}
-                      {driveNeedsReconnect && driveEmail
-                        ? `Reconnecter Google Drive (${driveEmail})`
-                        : "Connecter mon Google Drive (15 Go)"}
+                      <X className="w-3 h-3" />
                     </button>
-                  )}
-
-                  {driveFeedback && (
-                    <p className="text-[11px] text-sky-500 bg-[var(--bg-primary)] border border-sky-500/30 rounded-lg px-2.5 py-1.5">
-                      {driveFeedback}
-                    </p>
-                  )}
+                  </div>
+                  <p className="leading-relaxed opacity-90">
+                    {storageAlert.message}
+                  </p>
                 </div>
               )}
 
-              {/* État du dossier réel sur l'ordinateur (100% automatique si autorisé) */}
-              {pcSyncSupported && (
-                <div className="pt-2.5 border-t border-emerald-500/20 space-y-2">
-                  {linkedPcFolderLabel ? (
-                    <>
-                      <div className="flex items-center justify-between gap-2 text-xs">
-                        <span className="flex items-center gap-1.5 font-semibold text-emerald-500 truncate">
-                          <FolderCheck className="w-4 h-4 shrink-0" />
-                          <span className="truncate font-terminal">
-                            {linkedPcFolderLabel}
-                          </span>
-                        </span>
+              {/* 1. Google Drive personnel (toujours visible) */}
+              <div className="pt-2.5 border-t border-emerald-500/20 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-[var(--text-primary)] flex items-center gap-1.5">
+                    <Cloud className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+                    Google Drive (15 Go · PC &amp; Mobile)
+                  </span>
+                  {driveEmail && !driveNeedsReconnect ? (
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-500">
+                      Actif
+                    </span>
+                  ) : !driveConfigured ? (
+                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-500">
+                      Clé OAuth requise
+                    </span>
+                  ) : null}
+                </div>
+
+                {!driveConfigured ? (
+                  <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
+                    Prêt côté serveur — s&apos;active dès que le Client ID OAuth
+                    Google Cloud est configuré.
+                  </p>
+                ) : driveEmail && !driveNeedsReconnect ? (
+                  <>
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="font-medium text-sky-500 truncate">
+                        {driveEmail}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={onDisconnectDrive}
+                        disabled={driveBusy}
+                        className="shrink-0 inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)] hover:text-red-500 cursor-pointer"
+                        title="Déconnecter Google Drive"
+                      >
+                        <CloudOff className="w-3 h-3" />
+                        Déconnecter
+                      </button>
+                    </div>
+                    <p className="text-[11px] text-[var(--text-muted)]">
+                      Dossier <code className="font-terminal">SIMPLE VM</code>
+                      {driveLastSyncedAt
+                        ? ` · synchronisé à ${new Date(
+                            driveLastSyncedAt
+                          ).toLocaleTimeString("fr-FR", {
+                            hour: "2-digit",
+                            minute: "2-digit",
+                          })}`
+                        : " · synchro auto active"}
+                      {driveQuota
+                        ? ` · ${formatStorageSize(driveQuota.usageBytes)} / ${formatStorageSize(driveQuota.limitBytes)} (${driveQuota.percentUsed}%)`
+                        : ""}
+                    </p>
+                    {driveQuota && driveQuota.percentUsed >= 90 && (
+                      <p className="text-[11px] text-amber-500 font-medium">
+                        Attention : votre Google Drive est presque plein (
+                        {driveQuota.percentUsed}%).
+                      </p>
+                    )}
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => void onConnectDrive()}
+                    disabled={driveBusy}
+                    className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white px-3 py-2 text-xs font-bold transition-colors cursor-pointer"
+                  >
+                    {driveBusy ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Cloud className="w-3.5 h-3.5" />
+                    )}
+                    {driveNeedsReconnect && driveEmail
+                      ? `Reconnecter Google Drive (${driveEmail})`
+                      : "Basculer vers mon Google Drive"}
+                  </button>
+                )}
+
+                {driveFeedback && (
+                  <p className="text-[11px] text-sky-500 bg-[var(--bg-primary)] border border-sky-500/30 rounded-lg px-2.5 py-1.5">
+                    {driveFeedback}
+                  </p>
+                )}
+              </div>
+
+              {/* 2. Dossier dédié sur l'ordinateur (toujours visible avec explication claire si Brave/Mobile) */}
+              <div className="pt-2.5 border-t border-emerald-500/20 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-[var(--text-primary)] flex items-center gap-1.5">
+                    <FolderCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                    Disque de l&apos;ordinateur
+                  </span>
+                  {linkedPcFolderLabel && linkedPcFolderGranted ? (
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-500">
+                      Actif
+                    </span>
+                  ) : !pcSyncSupported ? (
+                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-neutral-500/15 text-[var(--text-muted)]">
+                      Bloqué par ce navigateur
+                    </span>
+                  ) : null}
+                </div>
+
+                {!pcSyncSupported ? (
+                  <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
+                    Ce navigateur bloque l&apos;accès direct aux dossiers du PC
+                    (Brave le désactive par défaut, ainsi que Safari/Firefox/mobile).
+                    Utilisez <strong>Chrome</strong> ou <strong>Edge</strong>, ou
+                    activez{" "}
+                    <code className="font-terminal">
+                      brave://flags/#file-system-access-api
+                    </code>{" "}
+                    dans Brave.
+                  </p>
+                ) : linkedPcFolderLabel ? (
+                  <>
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="font-semibold text-emerald-500 truncate font-terminal">
+                        {linkedPcFolderLabel}
+                      </span>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => void onLinkPcFolder()}
+                          disabled={pcSyncBusy}
+                          className="text-[11px] text-[var(--accent-primary)] hover:underline cursor-pointer"
+                        >
+                          Changer
+                        </button>
                         <button
                           type="button"
                           onClick={() => void onUnlinkPcFolder()}
                           disabled={pcSyncBusy}
-                          className="shrink-0 inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)] hover:text-red-500 cursor-pointer"
+                          className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)] hover:text-red-500 cursor-pointer"
                           title="Ne plus enregistrer dans ce dossier PC"
                         >
                           <Unlink className="w-3 h-3" />
                           Délier
                         </button>
                       </div>
-                      {linkedPcFolderGranted ? (
-                        <p className="text-[11px] text-[var(--text-muted)]">
-                          Enregistrement direct et rechargement automatiques actifs
-                          sur votre disque dur.
-                        </p>
-                      ) : (
-                        <button
-                          type="button"
-                          onClick={() => void onReactivatePcFolder()}
-                          disabled={pcSyncBusy}
-                          className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white px-3 py-2 text-xs font-bold cursor-pointer"
-                        >
-                          {pcSyncBusy ? (
-                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                          ) : (
-                            <FolderCheck className="w-3.5 h-3.5" />
-                          )}
-                          Réactiver l&apos;accès automatique au dossier PC
-                        </button>
-                      )}
-                    </>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => void onLinkPcFolder()}
-                      disabled={pcSyncBusy}
-                      className="w-full inline-flex items-center justify-center gap-2 rounded-lg border border-emerald-500/40 bg-[var(--bg-primary)] hover:border-emerald-500 px-3 py-2 text-xs font-semibold transition-colors cursor-pointer"
-                    >
-                      {pcSyncBusy ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <FolderPlus className="w-3.5 h-3.5 text-emerald-500" />
-                      )}
-                      Enregistrer directement sur mon ordinateur
-                    </button>
-                  )}
-                </div>
-              )}
+                    </div>
+                    {linkedPcFolderGranted ? (
+                      <p className="text-[11px] text-[var(--text-muted)]">
+                        Enregistrement direct et rechargement automatiques actifs
+                        sur votre disque dur.
+                      </p>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => void onReactivatePcFolder()}
+                        disabled={pcSyncBusy}
+                        className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white px-3 py-2 text-xs font-bold cursor-pointer"
+                      >
+                        {pcSyncBusy ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <FolderCheck className="w-3.5 h-3.5" />
+                        )}
+                        Réactiver l&apos;accès automatique au dossier PC
+                      </button>
+                    )}
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => void onLinkPcFolder()}
+                    disabled={pcSyncBusy}
+                    className="w-full inline-flex items-center justify-center gap-2 rounded-lg border border-emerald-500/40 bg-[var(--bg-primary)] hover:border-emerald-500 px-3 py-2 text-xs font-semibold transition-colors cursor-pointer"
+                  >
+                    {pcSyncBusy ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <FolderPlus className="w-3.5 h-3.5 text-emerald-500" />
+                    )}
+                    Basculer vers un dossier sur mon ordinateur
+                  </button>
+                )}
 
-              {pcSyncFeedback && (
-                <p className="text-[11px] text-emerald-500 bg-[var(--bg-primary)] border border-emerald-500/30 rounded-lg px-2.5 py-1.5">
-                  {pcSyncFeedback}
+                {pcSyncFeedback && (
+                  <p className="text-[11px] text-emerald-500 bg-[var(--bg-primary)] border border-emerald-500/30 rounded-lg px-2.5 py-1.5">
+                    {pcSyncFeedback}
+                  </p>
+                )}
+              </div>
+
+              {/* 3. Stockage du navigateur (~2 Go, toujours présent comme socle local hors-ligne) */}
+              <div className="pt-2.5 border-t border-emerald-500/20 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-[var(--text-primary)] flex items-center gap-1.5">
+                    <HardDrive className="w-3.5 h-3.5 text-[var(--accent-primary)] shrink-0" />
+                    Stockage du navigateur (~2 Go)
+                  </span>
+                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-500">
+                    {linkedPcFolderGranted || (driveEmail && !driveNeedsReconnect)
+                      ? "Secours local"
+                      : "Actif"}
+                  </span>
+                </div>
+                <p className="text-[11px] text-[var(--text-muted)]">
+                  Sauvegarde automatique hors-ligne dans OPFS
+                  {browserUsageBytes > 0
+                    ? ` · ${formatStorageSize(browserUsageBytes)} utilisés${
+                        browserQuotaBytes > 0
+                          ? ` / ${formatStorageSize(browserQuotaBytes)}`
+                          : ""
+                      }`
+                    : ""}
+                  .
                 </p>
-              )}
+                {(linkedPcFolderLabel || (driveEmail && !driveNeedsReconnect)) && (
+                  <button
+                    type="button"
+                    onClick={() => void onSwitchToBrowserOnly()}
+                    disabled={pcSyncBusy || driveBusy}
+                    className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-primary)] hover:border-[var(--border-strong)] px-3 py-1.5 text-[11px] font-semibold text-[var(--text-secondary)] transition-colors cursor-pointer"
+                  >
+                    Revenir au stockage navigateur uniquement (sans supprimer vos fichiers externes)
+                  </button>
+                )}
+              </div>
 
               <div className="pt-2.5 border-t border-emerald-500/20 flex items-center justify-between gap-3">
                 <div className="text-[11px] text-[var(--text-muted)]">

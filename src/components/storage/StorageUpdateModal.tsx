@@ -21,8 +21,10 @@ import {
   pickAndLinkPcFolder,
   type LinkedPcFolderInfo,
 } from "@/lib/storage/pc-folder-sync";
-
-const STORAGE_CHOICE_KEY = "mt_storage_choice_v2";
+import {
+  loadStoredStorageChoice,
+  saveStoredStorageChoice,
+} from "@/lib/vm/session-intent";
 
 interface StorageUpdateModalProps {
   username: string;
@@ -53,7 +55,7 @@ export function StorageUpdateModal({
     setPcSupported(isPcFolderSyncSupported());
     setDriveConfigured(isGoogleDriveConfigured());
     try {
-      const choice = window.localStorage.getItem(STORAGE_CHOICE_KEY);
+      const choice = loadStoredStorageChoice();
       const hasDurable = Boolean(
         alreadyLinkedFolder ||
           (alreadyConnectedDrive && !alreadyConnectedDrive.needsReconnect)
@@ -67,16 +69,18 @@ export function StorageUpdateModal({
   }, [alreadyConnectedDrive, alreadyLinkedFolder]);
 
   const chooseBrowserStorage = () => {
-    try {
-      window.localStorage.setItem(STORAGE_CHOICE_KEY, "browser-2gb");
-    } catch {
-      // Ignore
-    }
+    saveStoredStorageChoice("browser");
     setOpen(false);
   };
 
   const handleAcceptDrive = async () => {
     setError(null);
+    if (!driveConfigured) {
+      setError(
+        "Google Drive sera activé dès l'ajout de la clé OAuth Google Cloud. Choisissez votre dossier PC ou le stockage du navigateur (~2 Go) en attendant."
+      );
+      return;
+    }
     setBusyMode("drive");
     try {
       const res = await connectGoogleDrive(returnPath);
@@ -86,11 +90,7 @@ export function StorageUpdateModal({
         setError(res.error || "Impossible de connecter Google Drive.");
         return;
       }
-      try {
-        window.localStorage.setItem(STORAGE_CHOICE_KEY, "google-drive");
-      } catch {
-        // Ignore
-      }
+      saveStoredStorageChoice("google-drive");
       onConnectedDrive?.(res.connection);
       setSuccessMsg(
         `Google Drive connecté (${res.connection.email || "compte vérifié"}) ! Vos fichiers seront sauvegardés et restaurés automatiquement dans le dossier « SIMPLE VM ».`
@@ -103,16 +103,18 @@ export function StorageUpdateModal({
 
   const handleAcceptPcFolder = async () => {
     setError(null);
+    if (!pcSupported) {
+      setError(
+        "Ce navigateur bloque l'accès direct aux dossiers du PC (Brave par défaut, Safari, Firefox ou mobile). Utilisez Chrome/Edge sur PC ou activez brave://flags/#file-system-access-api dans Brave."
+      );
+      return;
+    }
     setBusyMode("pc");
     try {
       const info = await pickAndLinkPcFolder(username);
       if (!info) return;
       onLinkedFolder?.(info);
-      try {
-        window.localStorage.setItem(STORAGE_CHOICE_KEY, "pc-folder");
-      } catch {
-        // Ignore
-      }
+      saveStoredStorageChoice("pc-folder");
       setSuccessMsg(
         `Dossier « ${info.workspaceFolderName} » prêt ! Tous vos fichiers et votre historique seront enregistrés et rechargés automatiquement sur votre ordinateur.`
       );
@@ -173,77 +175,112 @@ export function StorageUpdateModal({
                 à jour.
               </p>
 
-              {/* Option A : Google Drive personnel (PC + Téléphone + tous navigateurs, 15 Go gratuits) */}
-              {driveConfigured && (
-                <div className="rounded-xl border border-sky-500/45 bg-sky-500/5 p-3.5 space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-[var(--text-primary)] flex items-center gap-1.5">
-                      <Cloud className="w-3.5 h-3.5 text-sky-500 shrink-0" />
-                      Mon Google Drive personnel
-                    </span>
-                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-500">
-                      PC &amp; Mobile
-                    </span>
-                  </div>
-                  <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
-                    Enregistre automatiquement vos fichiers et votre historique
-                    dans un dossier <strong>SIMPLE VM</strong> sur votre propre
-                    Google Drive (15 Go). Retrouvez votre travail sur n&apos;importe
-                    quel PC ou téléphone.
-                  </p>
-                  <button
-                    type="button"
-                    disabled={busyMode !== null}
-                    onClick={() => void handleAcceptDrive()}
-                    className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white px-4 py-2.5 text-xs font-bold shadow-sm transition-colors cursor-pointer"
+              {/* Option A : Google Drive personnel (toujours visible, actif dès configuration OAuth) */}
+              <div
+                className={`rounded-xl border p-3.5 space-y-2.5 ${
+                  driveConfigured
+                    ? "border-sky-500/45 bg-sky-500/5"
+                    : "border-[var(--border-subtle)] bg-[var(--bg-secondary)]/60 opacity-85"
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-[var(--text-primary)] flex items-center gap-1.5">
+                    <Cloud className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+                    Mon Google Drive personnel
+                  </span>
+                  <span
+                    className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                      driveConfigured
+                        ? "bg-sky-500/15 text-sky-500"
+                        : "bg-amber-500/15 text-amber-500"
+                    }`}
                   >
-                    {busyMode === "drive" ? (
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                    ) : (
-                      <Cloud className="w-4 h-4" />
-                    )}
-                    Connecter mon Google Drive
-                  </button>
+                    {driveConfigured ? "PC & Mobile · 15 Go" : "Clé OAuth requise"}
+                  </span>
                 </div>
-              )}
+                <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
+                  {driveConfigured
+                    ? "Enregistre automatiquement vos fichiers et votre historique dans un dossier SIMPLE VM sur votre propre Google Drive (15 Go). Retrouvez votre travail sur n'importe quel PC ou téléphone."
+                    : "Synchronisation Google Drive (15 Go) prête — en attente de l'activation de la clé OAuth Google Cloud."}
+                </p>
+                <button
+                  type="button"
+                  disabled={busyMode !== null || !driveConfigured}
+                  onClick={() => void handleAcceptDrive()}
+                  className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-45 text-white px-4 py-2.5 text-xs font-bold shadow-sm transition-colors cursor-pointer disabled:cursor-not-allowed"
+                >
+                  {busyMode === "drive" ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <Cloud className="w-4 h-4" />
+                  )}
+                  {driveConfigured
+                    ? "Connecter mon Google Drive"
+                    : "Google Drive (en cours d'activation)"}
+                </button>
+              </div>
 
-              {/* Option B : Dossier dédié sur l'ordinateur (Chrome / Edge / Opera PC) */}
-              {pcSupported && (
-                <div className="rounded-xl border border-emerald-500/40 bg-emerald-500/5 p-3.5 space-y-2.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-bold text-[var(--text-primary)] flex items-center gap-1.5">
-                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                      Dossier dédié sur votre ordinateur
-                    </span>
-                    {!driveConfigured && (
-                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-500">
-                        Recommandé
-                      </span>
-                    )}
-                  </div>
-                  <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
-                    Crée automatiquement le répertoire{" "}
-                    <code className="font-terminal font-semibold text-[var(--text-primary)]">
-                      {folderPreview}
-                    </code>{" "}
-                    sur votre disque dur : enregistrement direct et conservation
-                    même si le navigateur est vidé.
-                  </p>
-                  <button
-                    type="button"
-                    disabled={busyMode !== null}
-                    onClick={() => void handleAcceptPcFolder()}
-                    className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white px-4 py-2.5 text-xs font-bold shadow-sm transition-colors cursor-pointer"
+              {/* Option B : Dossier dédié sur l'ordinateur (toujours visible avec explication claire si bloqué par Brave/Mobile) */}
+              <div
+                className={`rounded-xl border p-3.5 space-y-2.5 ${
+                  pcSupported
+                    ? "border-emerald-500/40 bg-emerald-500/5"
+                    : "border-[var(--border-subtle)] bg-[var(--bg-secondary)]/60 opacity-85"
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-[var(--text-primary)] flex items-center gap-1.5">
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                    Dossier dédié sur votre ordinateur
+                  </span>
+                  <span
+                    className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                      pcSupported
+                        ? "bg-emerald-500/15 text-emerald-500"
+                        : "bg-neutral-500/15 text-[var(--text-muted)]"
+                    }`}
                   >
-                    {busyMode === "pc" ? (
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                    ) : (
-                      <FolderPlus className="w-4 h-4" />
-                    )}
-                    Choisir un dossier sur mon ordinateur
-                  </button>
+                    {pcSupported ? "Recommandé PC" : "Chrome / Edge PC"}
+                  </span>
                 </div>
-              )}
+                <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
+                  {pcSupported ? (
+                    <>
+                      Crée automatiquement le répertoire{" "}
+                      <code className="font-terminal font-semibold text-[var(--text-primary)]">
+                        {folderPreview}
+                      </code>{" "}
+                      sur votre disque dur : enregistrement direct et conservation
+                      même si le navigateur est vidé.
+                    </>
+                  ) : (
+                    <>
+                      Bloqué par ce navigateur (Brave le désactive par défaut,
+                      ainsi que Firefox/Safari/mobile). Utilisez Chrome/Edge ou
+                      activez{" "}
+                      <code className="font-terminal">
+                        brave://flags/#file-system-access-api
+                      </code>
+                      .
+                    </>
+                  )}
+                </p>
+                <button
+                  type="button"
+                  disabled={busyMode !== null || !pcSupported}
+                  onClick={() => void handleAcceptPcFolder()}
+                  className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 text-white px-4 py-2.5 text-xs font-bold shadow-sm transition-colors cursor-pointer disabled:cursor-not-allowed"
+                >
+                  {busyMode === "pc" ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <FolderPlus className="w-4 h-4" />
+                  )}
+                  {pcSupported
+                    ? "Choisir un dossier sur mon ordinateur"
+                    : "Indisponible dans ce navigateur"}
+                </button>
+              </div>
 
               {error && (
                 <p className="text-xs text-red-500 bg-red-500/10 border border-red-500/30 rounded-lg px-3 py-2">

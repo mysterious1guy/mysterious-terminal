@@ -311,25 +311,84 @@ function sanitizeTarSegments(rawPath: string): string[] | null {
   return parts;
 }
 
-/**
- * Écrit les fichiers d'une archive `.tar` (produite par Debian `/home/<user>`)
- * dans le dossier réel du PC lié via File System Access API.
- *
- * Optimisations de vitesse :
- * - Diff intelligent (cache d'empreintes en mémoire + vérification rapide des fichiers existants) :
- *   les fichiers inchangés ne déclenchent JAMAIS `createWritable()` / `fsync()`.
- * - Cache des handles de sous-dossiers.
- * - Écritures parallèles bornées (6 fichiers simultanés) pour les fichiers neufs ou modifiés.
- */
-export async function writeTarToPcFolder(
-  tarBuffer: ArrayBuffer,
-  rootDir: FileSystemDirectoryHandle
-): Promise<{
+export type PcSyncErrorCode =
+  | "DISK_FULL"
+  | "PERMISSION_LOST"
+  | "FOLDER_MISSING"
+  | "WRITE_ERROR";
+
+export interface PcTarWriteResult {
+  ok: boolean;
   filesWritten: number;
   filesSkipped: number;
   dirsCreated: number;
   totalBytes: number;
-}> {
+  errorCode?: PcSyncErrorCode;
+  errorMessage?: string;
+}
+
+function classifyPcWriteError(err: unknown): {
+  errorCode: PcSyncErrorCode;
+  errorMessage: string;
+} | null {
+  const name = err instanceof Error ? err.name : "";
+  const msg = err instanceof Error ? err.message : String(err ?? "");
+  const lower = `${name} ${msg}`.toLowerCase();
+
+  if (
+    name === "QuotaExceededError" ||
+    lower.includes("enospc") ||
+    lower.includes("no space") ||
+    lower.includes("disk full") ||
+    lower.includes("storage full") ||
+    lower.includes("insufficient space")
+  ) {
+    return {
+      errorCode: "DISK_FULL",
+      errorMessage:
+        "Le disque dur de votre ordinateur est plein ! Vos fichiers restent sauvegardés dans le navigateur. Libérez de l'espace sur le disque ou basculez vers Google Drive / navigateur.",
+    };
+  }
+
+  if (
+    name === "NotAllowedError" ||
+    name === "SecurityError" ||
+    lower.includes("permission")
+  ) {
+    return {
+      errorCode: "PERMISSION_LOST",
+      errorMessage:
+        "Autorisation d'écriture perdue pour le dossier PC. Cliquez sur Réactiver dans Paramètres.",
+    };
+  }
+
+  if (name === "NotFoundError") {
+    return {
+      errorCode: "FOLDER_MISSING",
+      errorMessage:
+        "Le dossier lié sur votre PC a été déplacé ou supprimé. Choisissez un nouveau dossier dans Paramètres.",
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Écrit les fichiers d'une archive `.tar` (produite par Debian `/home/<user>`)
+ * dans le dossier réel du PC lié via File System Access API.
+ *
+ * Optimisations & sûreté :
+ * - Diff intelligent (cache d'empreintes en mémoire + vérification rapide des fichiers existants) :
+ *   les fichiers inchangés ne déclenchent JAMAIS `createWritable()` / `fsync()`.
+ * - Cache des handles de sous-dossiers.
+ * - Écritures parallèles bornées (6 fichiers simultanés) pour les fichiers neufs ou modifiés.
+ * - Arrêt propre et détection explicite en cas de disque plein (`QuotaExceededError` / `ENOSPC`),
+ *   perte de permission ou dossier déplacé (aucun fichier corrompu).
+ */
+export async function writeTarToPcFolder(
+  tarBuffer: ArrayBuffer,
+  rootDir: FileSystemDirectoryHandle
+): Promise<PcTarWriteResult> {
   const bytes = new Uint8Array(tarBuffer);
   let offset = 0;
   let filesWritten = 0;
@@ -434,17 +493,44 @@ export async function writeTarToPcFolder(
     return cur;
   };
 
+  const fatalErrorBox: {
+    current: { errorCode: PcSyncErrorCode; errorMessage: string } | null;
+  } = { current: null };
+  const getFatalError = (): {
+    errorCode: PcSyncErrorCode;
+    errorMessage: string;
+  } | null => fatalErrorBox.current;
+
   // Crée les répertoires triés par profondeur (parents avant enfants)
   const sortedDirs = Array.from(dirSet).sort(
     (a, b) => a.split("/").length - b.split("/").length
   );
   for (const dirKey of sortedDirs) {
+    if (fatalErrorBox.current) break;
     try {
       await ensureSubDir(dirKey.split("/"));
       dirsCreated += 1;
-    } catch {
-      // Ignore noms incompatibles avec le FS hôte
+    } catch (err) {
+      const classified = classifyPcWriteError(err);
+      if (classified) {
+        fatalErrorBox.current = classified;
+        break;
+      }
+      // Ignore noms incompatibles avec le FS hôte (ex. caractères réservés)
     }
+  }
+
+  const dirFatal = getFatalError();
+  if (dirFatal) {
+    return {
+      ok: false,
+      filesWritten,
+      filesSkipped,
+      dirsCreated,
+      totalBytes,
+      errorCode: dirFatal.errorCode,
+      errorMessage: dirFatal.errorMessage,
+    };
   }
 
   // 3. Prépare le cache d'empreintes pour éviter les réécritures inutiles
@@ -457,7 +543,7 @@ export async function writeTarToPcFolder(
   // 4. Exécute les vérifications & écritures en parallèle borné
   let cursor = 0;
   const worker = async () => {
-    while (cursor < fileTasks.length) {
+    while (cursor < fileTasks.length && !fatalErrorBox.current) {
       const idx = cursor;
       cursor += 1;
       const task = fileTasks[idx];
@@ -516,11 +602,18 @@ export async function writeTarToPcFolder(
           fpCache.set(task.relPath, fp);
           filesWritten += 1;
           totalBytes += task.payload.byteLength;
-        } catch {
+        } catch (writeErr) {
           await writable.abort().catch(() => undefined);
+          const classified = classifyPcWriteError(writeErr);
+          if (classified && !fatalErrorBox.current) {
+            fatalErrorBox.current = classified;
+          }
         }
-      } catch {
-        // Ignore fichier non écrivable
+      } catch (err) {
+        const classified = classifyPcWriteError(err);
+        if (classified && !fatalErrorBox.current) {
+          fatalErrorBox.current = classified;
+        }
       }
     }
   };
@@ -528,7 +621,20 @@ export async function writeTarToPcFolder(
   const poolSize = Math.min(PC_WRITE_CONCURRENCY, Math.max(1, fileTasks.length));
   await Promise.all(Array.from({ length: poolSize }, () => worker()));
 
-  return { filesWritten, filesSkipped, dirsCreated, totalBytes };
+  const workerFatal = getFatalError();
+  if (workerFatal) {
+    return {
+      ok: false,
+      filesWritten,
+      filesSkipped,
+      dirsCreated,
+      totalBytes,
+      errorCode: workerFatal.errorCode,
+      errorMessage: workerFatal.errorMessage,
+    };
+  }
+
+  return { ok: true, filesWritten, filesSkipped, dirsCreated, totalBytes };
 }
 
 function writeOctal(target: Uint8Array, start: number, len: number, val: number): void {

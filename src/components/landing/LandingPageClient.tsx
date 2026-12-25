@@ -4,14 +4,18 @@ import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   ArrowRight,
+  CheckCircle2,
   Cloud,
   Cpu,
   Download,
   Eye,
   EyeOff,
+  FolderCheck,
+  FolderPlus,
   HardDrive,
   History,
   KeyRound,
+  Loader2,
   Lock,
   MessageSquarePlus,
   Server,
@@ -25,8 +29,10 @@ import {
 import { DEFAULT_CREDENTIALS, getVMRuntimeConfig } from "@/lib/config";
 import { opfsStorage } from "@/lib/storage/opfs-storage";
 import {
+  loadStoredStorageChoice,
   loadUserPreferences,
   saveLaunchIntent,
+  saveStoredStorageChoice,
   saveUserPreferences,
   validateLinuxHostname,
   validateLinuxUsername,
@@ -38,16 +44,25 @@ import { ConfirmDeleteSessionModal } from "@/components/storage/ConfirmDeleteSes
 import { StorageUpdateModal } from "@/components/storage/StorageUpdateModal";
 import { ThemeToggleButton } from "@/components/theme/ThemeToggleButton";
 import {
+  connectGoogleDrive,
   deleteHomeArchiveFromDrive,
+  isGoogleDriveConfigured,
   loadGoogleDriveState,
   type GoogleDriveConnectionState,
 } from "@/lib/storage/google-drive-sync";
 import {
   deleteWorkspaceSubdirOnPc,
   getLinkedPcFolder,
+  getWorkspaceFolderName,
+  isPcFolderSyncSupported,
+  pickAndLinkPcFolder,
   type LinkedPcFolderInfo,
 } from "@/lib/storage/pc-folder-sync";
-import type { SavedSessionMetadata, UserHomeArchiveMetadata } from "@/types/vm";
+import type {
+  SavedSessionMetadata,
+  StoragePreferenceMode,
+  UserHomeArchiveMetadata,
+} from "@/types/vm";
 
 function formatBytesSmart(bytes: number): string {
   if (bytes < 1024) return `${bytes} o`;
@@ -96,14 +111,29 @@ export function LandingPageClient() {
   const [linkedPcFolder, setLinkedPcFolder] = useState<LinkedPcFolderInfo | null>(
     null
   );
+  const [pcSyncSupported, setPcSyncSupported] = useState(false);
+  const [driveConfigured, setDriveConfigured] = useState(false);
   const [driveState, setDriveState] =
     useState<GoogleDriveConnectionState | null>(null);
+  const [selectedStorageMode, setSelectedStorageMode] =
+    useState<StoragePreferenceMode>("browser");
+  const [storagePickerBusy, setStoragePickerBusy] = useState(false);
+  const [storageHint, setStorageHint] = useState<string | null>(null);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
 
   useEffect(() => {
     const prefs = loadUserPreferences();
     if (prefs.username) setUsername(prefs.username);
     if (prefs.hostname) setHostname(prefs.hostname);
+
+    const pcOk = isPcFolderSyncSupported();
+    const driveOk = isGoogleDriveConfigured();
+    setPcSyncSupported(pcOk);
+    setDriveConfigured(driveOk);
+
+    const savedChoice = loadStoredStorageChoice();
+    const initialDrive = loadGoogleDriveState();
+    setDriveState(initialDrive);
 
     const runtimeConfig = getVMRuntimeConfig();
     let active = true;
@@ -129,7 +159,22 @@ export function LandingPageClient() {
           setSavedSession(meta);
           setSavedHome(homeMeta);
           setLinkedPcFolder(pcFolder);
-          setDriveState(loadGoogleDriveState());
+          if (
+            savedChoice === "google-drive" &&
+            driveOk &&
+            initialDrive &&
+            !initialDrive.needsReconnect
+          ) {
+            setSelectedStorageMode("google-drive");
+          } else if (savedChoice === "pc-folder" && pcOk && pcFolder) {
+            setSelectedStorageMode("pc-folder");
+          } else if (driveOk && initialDrive && !initialDrive.needsReconnect) {
+            setSelectedStorageMode("google-drive");
+          } else if (pcOk && pcFolder) {
+            setSelectedStorageMode("pc-folder");
+          } else {
+            setSelectedStorageMode("browser");
+          }
         }
       })
       .finally(() => {
@@ -141,7 +186,103 @@ export function LandingPageClient() {
     };
   }, []);
 
-  const handleLaunchFresh = (event: React.FormEvent) => {
+  const handleSelectStorageOption = async (mode: StoragePreferenceMode) => {
+    setStorageHint(null);
+    setFormError(null);
+
+    if (mode === "browser") {
+      setSelectedStorageMode("browser");
+      return;
+    }
+
+    if (mode === "pc-folder") {
+      if (!pcSyncSupported) {
+        setStorageHint(
+          "Votre navigateur bloque l'accès direct aux dossiers du PC (Brave le désactive par défaut, ainsi que Safari/Firefox/mobile). Utilisez Chrome ou Edge sur PC, ou activez brave://flags/#file-system-access-api dans Brave."
+        );
+        return;
+      }
+      setSelectedStorageMode("pc-folder");
+      if (!linkedPcFolder) {
+        setStoragePickerBusy(true);
+        try {
+          const info = await pickAndLinkPcFolder(
+            username.trim() || DEFAULT_CREDENTIALS.username
+          );
+          if (info) {
+            setLinkedPcFolder(info);
+            setStorageHint(
+              `Dossier ${info.parentName}/${info.workspaceFolderName} prêt pour cette session.`
+            );
+          }
+        } catch (err) {
+          setStorageHint(
+            err instanceof Error
+              ? err.message
+              : "Impossible d'autoriser ce dossier sur votre PC."
+          );
+        } finally {
+          setStoragePickerBusy(false);
+        }
+      }
+      return;
+    }
+
+    if (mode === "google-drive") {
+      if (!driveConfigured) {
+        setStorageHint(
+          "La synchronisation Google Drive est prête côté serveur et sera active dès l'ajout de la clé OAuth Google Cloud (Client ID)."
+        );
+        return;
+      }
+      setSelectedStorageMode("google-drive");
+      if (!driveState || driveState.needsReconnect) {
+        setStoragePickerBusy(true);
+        try {
+          const res = await connectGoogleDrive("/");
+          if (res.redirected) return;
+          if (res.ok && res.connection) {
+            setDriveState(res.connection);
+            setStorageHint(
+              `Google Drive connecté (${res.connection.email || "compte actif"}) — sauvegarde automatique dans le dossier SIMPLE VM.`
+            );
+          } else if (!res.cancelled) {
+            setStorageHint(
+              res.error || "Impossible de connecter Google Drive."
+            );
+          }
+        } finally {
+          setStoragePickerBusy(false);
+        }
+      }
+    }
+  };
+
+  const handleRepickPcFolderForForm = async () => {
+    if (!pcSyncSupported) return;
+    setStoragePickerBusy(true);
+    setStorageHint(null);
+    try {
+      const info = await pickAndLinkPcFolder(
+        username.trim() || DEFAULT_CREDENTIALS.username
+      );
+      if (info) {
+        setLinkedPcFolder(info);
+        setSelectedStorageMode("pc-folder");
+        setStorageHint(
+          `Dossier ${info.parentName}/${info.workspaceFolderName} sélectionné.`
+        );
+      }
+    } catch (err) {
+      setStorageHint(
+        err instanceof Error ? err.message : "Impossible d'autoriser ce dossier."
+      );
+    } finally {
+      setStoragePickerBusy(false);
+    }
+  };
+
+  const handleLaunchFresh = async (event: React.FormEvent) => {
     event.preventDefault();
     setFormError(null);
 
@@ -166,6 +307,64 @@ export function LandingPageClient() {
       return;
     }
 
+    // Vérifie que le mode de stockage choisi pour cette nouvelle session est bien prêt
+    if (selectedStorageMode === "pc-folder") {
+      if (!pcSyncSupported) {
+        setFormError(
+          "Ce navigateur ne supporte pas l'enregistrement direct dans un dossier PC. Choisissez le navigateur (~2 Go) ou Google Drive."
+        );
+        return;
+      }
+      if (!linkedPcFolder) {
+        setStoragePickerBusy(true);
+        try {
+          const info = await pickAndLinkPcFolder(username.trim());
+          if (!info) {
+            setStorageHint(
+              "Choisissez un dossier sur votre PC ou sélectionnez un autre mode de sauvegarde pour démarrer."
+            );
+            return;
+          }
+          setLinkedPcFolder(info);
+        } catch (err) {
+          setFormError(
+            err instanceof Error
+              ? err.message
+              : "Impossible d'autoriser ce dossier."
+          );
+          return;
+        } finally {
+          setStoragePickerBusy(false);
+        }
+      }
+    } else if (selectedStorageMode === "google-drive") {
+      if (!driveConfigured) {
+        setFormError(
+          "Google Drive n'est pas encore activé (clé OAuth en attente). Choisissez votre disque PC ou le navigateur."
+        );
+        return;
+      }
+      if (!driveState || driveState.needsReconnect) {
+        setStoragePickerBusy(true);
+        try {
+          const res = await connectGoogleDrive("/");
+          if (res.redirected) return;
+          if (!res.ok || !res.connection) {
+            if (!res.cancelled) {
+              setFormError(
+                res.error || "Connexion Google Drive requise pour ce mode."
+              );
+            }
+            return;
+          }
+          setDriveState(res.connection);
+        } finally {
+          setStoragePickerBusy(false);
+        }
+      }
+    }
+
+    saveStoredStorageChoice(selectedStorageMode);
     saveLaunchIntent({
       credentials: {
         username: username.trim(),
@@ -174,6 +373,7 @@ export function LandingPageClient() {
         rootPassword,
       },
       resumeSavedSession: false,
+      storageMode: selectedStorageMode,
     });
     router.push("/terminal");
   };
@@ -463,7 +663,7 @@ export function LandingPageClient() {
 
             {/* Formulaire direct : Créer / Lancer une machine Debian */}
             <form
-              onSubmit={handleLaunchFresh}
+              onSubmit={(e) => void handleLaunchFresh(e)}
               className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-6 sm:p-7 shadow-xl space-y-5"
             >
               <div className="space-y-1">
@@ -581,11 +781,139 @@ export function LandingPageClient() {
                 </label>
               </div>
 
+              {/* Choix explicite du stockage à chaque création de nouvelle session */}
+              <div className="space-y-2.5 pt-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-secondary)]">
+                    <HardDrive className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
+                    Où enregistrer automatiquement cette session ?
+                  </span>
+                  {selectedStorageMode === "pc-folder" && linkedPcFolder && (
+                    <button
+                      type="button"
+                      onClick={() => void handleRepickPcFolderForForm()}
+                      disabled={storagePickerBusy}
+                      className="text-[11px] font-semibold text-[var(--accent-primary)] hover:underline cursor-pointer"
+                    >
+                      Changer de dossier
+                    </button>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                  {/* 1. Google Drive */}
+                  <button
+                    type="button"
+                    disabled={storagePickerBusy}
+                    onClick={() => void handleSelectStorageOption("google-drive")}
+                    className={`rounded-xl border p-2.5 text-left transition-all cursor-pointer space-y-1 ${
+                      selectedStorageMode === "google-drive"
+                        ? "border-sky-500 bg-sky-500/10 ring-1 ring-sky-500/40"
+                        : driveConfigured
+                          ? "border-[var(--border-subtle)] bg-[var(--bg-primary)] hover:border-sky-500/50"
+                          : "border-[var(--border-subtle)] bg-[var(--bg-primary)]/60 opacity-75 hover:opacity-100"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[var(--text-primary)]">
+                        <Cloud className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+                        Google Drive
+                      </span>
+                      {selectedStorageMode === "google-drive" && (
+                        <CheckCircle2 className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+                      )}
+                    </div>
+                    <p className="text-[10px] leading-snug text-[var(--text-muted)]">
+                      {!driveConfigured
+                        ? "En attente clé OAuth Google"
+                        : driveState && !driveState.needsReconnect
+                          ? driveState.email || "Connecté · 15 Go"
+                          : "15 Go · PC & Mobile"}
+                    </p>
+                  </button>
+
+                  {/* 2. Disque PC */}
+                  <button
+                    type="button"
+                    disabled={storagePickerBusy}
+                    onClick={() => void handleSelectStorageOption("pc-folder")}
+                    className={`rounded-xl border p-2.5 text-left transition-all cursor-pointer space-y-1 ${
+                      selectedStorageMode === "pc-folder"
+                        ? "border-emerald-500 bg-emerald-500/10 ring-1 ring-emerald-500/40"
+                        : pcSyncSupported
+                          ? "border-[var(--border-subtle)] bg-[var(--bg-primary)] hover:border-emerald-500/50"
+                          : "border-[var(--border-subtle)] bg-[var(--bg-primary)]/60 opacity-75 hover:opacity-100"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[var(--text-primary)]">
+                        {linkedPcFolder ? (
+                          <FolderCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                        ) : (
+                          <FolderPlus className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                        )}
+                        Disque PC
+                      </span>
+                      {selectedStorageMode === "pc-folder" && (
+                        <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                      )}
+                    </div>
+                    <p className="text-[10px] leading-snug text-[var(--text-muted)] truncate">
+                      {!pcSyncSupported
+                        ? "Chrome / Edge PC"
+                        : linkedPcFolder
+                          ? `${linkedPcFolder.parentName}/${getWorkspaceFolderName(
+                              username || DEFAULT_CREDENTIALS.username
+                            )}`
+                          : `Dossier ${getWorkspaceFolderName(
+                              username || DEFAULT_CREDENTIALS.username
+                            )}`}
+                    </p>
+                  </button>
+
+                  {/* 3. Navigateur (~2 Go) */}
+                  <button
+                    type="button"
+                    disabled={storagePickerBusy}
+                    onClick={() => void handleSelectStorageOption("browser")}
+                    className={`rounded-xl border p-2.5 text-left transition-all cursor-pointer space-y-1 ${
+                      selectedStorageMode === "browser"
+                        ? "border-[var(--accent-primary)] bg-[var(--accent-primary)]/10 ring-1 ring-[var(--accent-primary)]/40"
+                        : "border-[var(--border-subtle)] bg-[var(--bg-primary)] hover:border-[var(--border-strong)]"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[var(--text-primary)]">
+                        <ShieldCheck className="w-3.5 h-3.5 text-[var(--accent-primary)] shrink-0" />
+                        Navigateur
+                      </span>
+                      {selectedStorageMode === "browser" && (
+                        <CheckCircle2 className="w-3.5 h-3.5 text-[var(--accent-primary)] shrink-0" />
+                      )}
+                    </div>
+                    <p className="text-[10px] leading-snug text-[var(--text-muted)]">
+                      ~2 Go · Sans config
+                    </p>
+                  </button>
+                </div>
+
+                {storageHint && (
+                  <p className="text-[11px] leading-relaxed text-[var(--text-secondary)] bg-[var(--bg-secondary)] border border-[var(--border-subtle)] rounded-lg px-3 py-2">
+                    {storageHint}
+                  </p>
+                )}
+              </div>
+
               <button
                 type="submit"
-                className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-[var(--accent-contrast)] px-5 py-3.5 text-sm font-bold shadow-md transition-colors cursor-pointer"
+                disabled={storagePickerBusy}
+                className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] disabled:opacity-60 text-[var(--accent-contrast)] px-5 py-3.5 text-sm font-bold shadow-md transition-colors cursor-pointer"
               >
-                <Terminal className="w-4 h-4" />
+                {storagePickerBusy ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Terminal className="w-4 h-4" />
+                )}
                 Lancer le Terminal
                 <ArrowRight className="w-4 h-4" />
               </button>
@@ -652,8 +980,14 @@ export function LandingPageClient() {
         returnPath="/"
         alreadyLinkedFolder={linkedPcFolder}
         alreadyConnectedDrive={driveState}
-        onLinkedFolder={(info) => setLinkedPcFolder(info)}
-        onConnectedDrive={(conn) => setDriveState(conn)}
+        onLinkedFolder={(info) => {
+          setLinkedPcFolder(info);
+          setSelectedStorageMode("pc-folder");
+        }}
+        onConnectedDrive={(conn) => {
+          setDriveState(conn);
+          setSelectedStorageMode("google-drive");
+        }}
       />
 
       <ConfirmDeleteSessionModal
