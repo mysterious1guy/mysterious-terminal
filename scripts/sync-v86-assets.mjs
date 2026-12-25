@@ -26,6 +26,20 @@ for (const file of buildFiles) {
   }
   fs.copyFileSync(from, to);
   console.log(`[sync-v86] Copié ${file} -> public/v86/${file}`);
+
+  if (file === "libv86.js") {
+    const raw = fs.readFileSync(to, "utf8");
+    const target = "this.devices.virtio_9p&&this.devices.virtio_9p.set_state(a[45])";
+    const patched = "this.devices.virtio_9p&&a[45]&&this.devices.virtio_9p.set_state(a[45])";
+    if (raw.includes(target)) {
+      fs.writeFileSync(to, raw.replace(target, patched), "utf8");
+      console.log("[sync-v86] Patché virtio_9p restore_state guard dans public/v86/libv86.js");
+    } else if (!raw.includes(patched)) {
+      throw new Error(
+        "[sync-v86] Impossible d'appliquer le guard virtio_9p sur public/v86/libv86.js"
+      );
+    }
+  }
 }
 
 const downloadBios = process.argv.includes("--download-bios");

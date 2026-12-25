@@ -32,7 +32,13 @@ import {
 } from "@/lib/vm/session-intent";
 import { usePwa } from "@/components/pwa/PwaContext";
 import { ThemeToggleButton } from "@/components/theme/ThemeToggleButton";
-import type { SavedSessionMetadata } from "@/types/vm";
+import type { SavedSessionMetadata, UserHomeArchiveMetadata } from "@/types/vm";
+
+function formatBytesSmart(bytes: number): string {
+  if (bytes < 1024) return `${bytes} o`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} Ko`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} Mo`;
+}
 
 function formatBytesMB(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} Mo`;
@@ -71,6 +77,9 @@ export function LandingPageClient() {
   const [savedSession, setSavedSession] = useState<SavedSessionMetadata | null>(
     null
   );
+  const [savedHome, setSavedHome] = useState<UserHomeArchiveMetadata | null>(
+    null
+  );
   const [checkingSession, setCheckingSession] = useState(true);
 
   useEffect(() => {
@@ -93,8 +102,14 @@ export function LandingPageClient() {
             setHostname(purged.preservedCredentials.hostname);
           }
         }
-        const meta = await opfsStorage.getSavedSessionMetadata();
-        if (active) setSavedSession(meta);
+        const [meta, homeMeta] = await Promise.all([
+          opfsStorage.getSavedSessionMetadata(),
+          opfsStorage.getUserHomeArchiveMetadata(),
+        ]);
+        if (active) {
+          setSavedSession(meta);
+          setSavedHome(homeMeta);
+        }
       })
       .finally(() => {
         if (active) setCheckingSession(false);
@@ -143,11 +158,12 @@ export function LandingPageClient() {
   };
 
   const handleResumeSession = () => {
-    if (!savedSession) return;
+    const target = savedSession ?? savedHome;
+    if (!target) return;
     saveLaunchIntent({
       credentials: {
-        username: savedSession.username,
-        hostname: savedSession.hostname,
+        username: target.username,
+        hostname: target.hostname,
         userPassword,
         rootPassword,
       },
@@ -159,6 +175,11 @@ export function LandingPageClient() {
   const handleDiscardSavedSession = async () => {
     await opfsStorage.clearSavedSession();
     setSavedSession(null);
+  };
+
+  const handleDiscardSavedHome = async () => {
+    await opfsStorage.clearUserHomeArchive();
+    setSavedHome(null);
   };
 
   return (
@@ -349,6 +370,50 @@ export function LandingPageClient() {
                 >
                   <Terminal className="w-4 h-4" />
                   Reprendre ma session en un clic
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+              </div>
+            )}
+
+            {/* Carte de restauration /home après une mise à jour Debian (fichiers + historique préservés) */}
+            {!checkingSession && !savedSession && savedHome && (
+              <div className="rounded-2xl border-2 border-emerald-500/70 bg-[var(--bg-secondary)] p-5 shadow-md space-y-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-start gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-emerald-500/15 text-emerald-500 flex items-center justify-center shrink-0">
+                      <HardDrive className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-500">
+                        Fichiers &amp; historique sauvegardés (OPFS)
+                      </span>
+                      <h2 className="text-base font-bold font-terminal mt-0.5">
+                        {savedHome.username}@{savedHome.hostname}
+                      </h2>
+                      <p className="text-xs text-[var(--text-muted)] mt-0.5">
+                        Archive /home du {formatDateFR(savedHome.updatedAt)} ·{" "}
+                        {formatBytesSmart(savedHome.sizeBytes)} — restaurée
+                        automatiquement sur la nouvelle version.
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleDiscardSavedHome()}
+                    className="p-2 rounded-lg text-[var(--text-muted)] hover:text-[var(--accent-primary)] hover:bg-[var(--bg-elevated)] transition-colors cursor-pointer"
+                    title="Supprimer cette archive /home"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleResumeSession}
+                  className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white px-4 py-3 text-sm font-bold shadow-sm transition-colors cursor-pointer"
+                >
+                  <Terminal className="w-4 h-4" />
+                  Démarrer et restaurer mes fichiers
                   <ArrowRight className="w-4 h-4" />
                 </button>
               </div>

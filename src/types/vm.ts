@@ -60,6 +60,13 @@ export interface SavedSessionMetadata {
   imageSha256?: string | null;
 }
 
+export interface UserHomeArchiveMetadata {
+  username: string;
+  hostname: string;
+  updatedAt: string;
+  sizeBytes: number;
+}
+
 export interface StorageUsageReport {
   backend: "opfs" | "indexeddb" | "none";
   persisted: boolean;
@@ -68,6 +75,7 @@ export interface StorageUsageReport {
   cachedImageBytes: number;
   cachedStateBytes: number;
   savedSessionBytes: number;
+  savedHomeBytes: number;
 }
 
 export interface VMLaunchIntent {
@@ -86,6 +94,7 @@ export interface VMBootMedia {
   hdaSizeBytes?: number | null;
   stateBuffer?: ArrayBuffer;
   stateUrl?: string;
+  homeArchiveBuffer?: ArrayBuffer;
   biosBuffer?: ArrayBuffer;
   vgaBiosBuffer?: ArrayBuffer;
   isSavedUserSession?: boolean;

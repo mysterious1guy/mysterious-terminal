@@ -3,6 +3,7 @@ import type {
   AssetDownloadProgress,
   SavedSessionMetadata,
   StorageUsageReport,
+  UserHomeArchiveMetadata,
 } from "@/types/vm";
 
 const OPFS_DIR_NAME = "mysterious-terminal";
@@ -19,6 +20,8 @@ export const STORAGE_FILES = {
   initialStateMeta: "debian12-init.meta.json",
   userSessionState: "user-session.state",
   userSessionMeta: "user-session.meta.json",
+  userHomeArchive: "user-home.tar.gz",
+  userHomeMeta: "user-home.meta.json",
   seabios: "seabios.bin",
   vgabios: "vgabios.bin",
 } as const;
@@ -853,6 +856,54 @@ class OPFSStorageManager {
     ]);
   }
 
+  /**
+   * Sauvegarde durablement l'archive portable `/home/<user>` (.tar.gz) dans OPFS,
+   * totalement indépendante de l'image disque Debian (survit à 100% des mises à jour forcées).
+   */
+  public async saveUserHomeArchive(
+    archiveBuffer: ArrayBuffer,
+    info: { username: string; hostname: string }
+  ): Promise<UserHomeArchiveMetadata> {
+    await this.writeBuffer(STORAGE_FILES.userHomeArchive, archiveBuffer);
+    const metadata: UserHomeArchiveMetadata = {
+      username: info.username.trim(),
+      hostname: info.hostname.trim(),
+      updatedAt: new Date().toISOString(),
+      sizeBytes: archiveBuffer.byteLength,
+    };
+    await this.writeJson(STORAGE_FILES.userHomeMeta, metadata);
+    void this.requestPersistence();
+    return metadata;
+  }
+
+  public async getUserHomeArchiveMetadata(): Promise<UserHomeArchiveMetadata | null> {
+    const meta = await this.readJson<UserHomeArchiveMetadata>(
+      STORAGE_FILES.userHomeMeta
+    );
+    if (!meta) return null;
+    const size = await this.getFileSize(STORAGE_FILES.userHomeArchive);
+    if (size <= 0) return null;
+    return { ...meta, sizeBytes: size };
+  }
+
+  public async loadUserHomeArchive(): Promise<{
+    buffer: ArrayBuffer;
+    metadata: UserHomeArchiveMetadata;
+  } | null> {
+    const metadata = await this.getUserHomeArchiveMetadata();
+    if (!metadata) return null;
+    const buffer = await this.readBuffer(STORAGE_FILES.userHomeArchive);
+    if (!buffer || buffer.byteLength === 0) return null;
+    return { buffer, metadata };
+  }
+
+  public async clearUserHomeArchive(): Promise<void> {
+    await Promise.all([
+      this.deleteFile(STORAGE_FILES.userHomeArchive),
+      this.deleteFile(STORAGE_FILES.userHomeMeta),
+    ]);
+  }
+
   public async clearAllCachedAssets(): Promise<void> {
     await Promise.all(
       Object.values(STORAGE_FILES).map((file) => this.deleteFile(file))
@@ -880,15 +931,20 @@ class OPFSStorageManager {
       }
     }
 
-    const [cachedImageBytes, cachedStateBytes, savedSessionBytes] =
-      await Promise.all([
-        this.getFileSize(STORAGE_FILES.diskImage),
-        this.getFileSize(STORAGE_FILES.initialState),
-        this.getFileSize(STORAGE_FILES.userSessionState),
-      ]);
+    const [
+      cachedImageBytes,
+      cachedStateBytes,
+      savedSessionBytes,
+      savedHomeBytes,
+    ] = await Promise.all([
+      this.getFileSize(STORAGE_FILES.diskImage),
+      this.getFileSize(STORAGE_FILES.initialState),
+      this.getFileSize(STORAGE_FILES.userSessionState),
+      this.getFileSize(STORAGE_FILES.userHomeArchive),
+    ]);
 
     const computedLocal =
-      cachedImageBytes + cachedStateBytes + savedSessionBytes;
+      cachedImageBytes + cachedStateBytes + savedSessionBytes + savedHomeBytes;
 
     return {
       backend,
@@ -898,6 +954,7 @@ class OPFSStorageManager {
       cachedImageBytes,
       cachedStateBytes,
       savedSessionBytes,
+      savedHomeBytes,
     };
   }
 }

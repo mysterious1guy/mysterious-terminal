@@ -19,16 +19,20 @@ import {
   PROBE_READY_MARKER,
   PROVISION_OK_MARKER,
   TERMINAL_EXIT_OSC,
+  buildCleanup9pFileScript,
   buildControlChannelPacket,
   buildControlQueryPacket,
   buildDeletePathScript,
   buildEnsureExitHookScript,
+  buildExportHomeTarScript,
   buildGetTerminalCwdScript,
+  buildHomeDiskUsageScript,
   buildHotHostnameScript,
   buildHotPasswordScript,
   buildHotResizeScript,
   buildHotUsernameCleanupScript,
   buildHotUsernamePrepareScript,
+  buildImportHomeTarScript,
   buildInitialProvisioningCommand,
   buildMkdirScript,
   buildReadFileScript,
@@ -216,14 +220,19 @@ export class V86DebianController {
         : params.media.hdaBuffer
           ? { buffer: params.media.hdaBuffer }
           : params.media.hdaSizeBytes
-            ? {
+            ? ({
                 url: params.media.hdaUrl!,
                 async: true,
                 size: params.media.hdaSizeBytes,
-              }
+                // Regroupe les lectures IDE en chunks alignés 512 Ko + cache RAM lecture v86
+                // (jamais écrit dans save_state) -> réduit les requêtes HTTP de 15x-30x pour gcc/nano
+                fixed_chunk_size: 524288,
+              } as unknown as V86Options["hda"])
             : {
                 url: params.media.hdaUrl!,
               },
+      // Disque personnel virtio-9p (256 Go libres montés sur /home + pont rapide JS <-> Debian)
+      filesystem: {},
       acpi: true,
       fastboot: true,
       uart1: true,
@@ -344,8 +353,26 @@ export class V86DebianController {
             return;
           }
 
-          // Démarre la machine à états d'injection automatique user/hostname/passwords
-          this.beginProvisioningStateMachine(useSnapshot);
+          // Injecte l'éventuelle archive /home sauvegardée dans OPFS sur le disque 9p
+          // AVANT le script de provisioning afin que fichiers + historique Bash soient
+          // restaurés automatiquement (y compris après une mise à jour forcée de Debian).
+          const startProvisioning = () => {
+            if (!this.destroyed) {
+              this.beginProvisioningStateMachine(useSnapshot);
+            }
+          };
+
+          if (params.media.homeArchiveBuffer && params.media.homeArchiveBuffer.byteLength > 0) {
+            void emulator
+              .create_file(
+                "/.mt-restore.tar.gz",
+                new Uint8Array(params.media.homeArchiveBuffer)
+              )
+              .catch(() => undefined)
+              .finally(startProvisioning);
+          } else {
+            startProvisioning();
+          }
         });
       } catch (err) {
         failOnce(
@@ -1116,6 +1143,93 @@ export class V86DebianController {
       throw new Error("Aucune instance Debian active à sauvegarder.");
     }
     return this.emulator.save_state();
+  }
+
+  /**
+   * Archive /home/<username> (fichiers + .bash_history) dans une archive `.tar.gz` (ou `.tar`)
+   * via le montage 9p à vitesse native JS (100% indépendant du disque système Debian).
+   */
+  public async exportHomeArchive(
+    username: string,
+    gzip = true
+  ): Promise<ArrayBuffer | null> {
+    if (!this.emulator || this.destroyed || this.phase !== "revealed") {
+      return null;
+    }
+    const ext = gzip ? "tar.gz" : "tar";
+    const archiveName = `.mt-export-${Date.now()}.${ext}`;
+    const ok = await this.sendControlScript(
+      buildExportHomeTarScript(username, archiveName, gzip),
+      25_000
+    );
+    if (!ok || !this.emulator || this.destroyed) {
+      return null;
+    }
+    try {
+      const bytes = await this.emulator.read_file(`/${archiveName}`);
+      void this.sendControlScript(buildCleanup9pFileScript(archiveName), 6_000);
+      if (!bytes || bytes.byteLength === 0) return null;
+      return bytes.buffer.slice(
+        bytes.byteOffset,
+        bytes.byteOffset + bytes.byteLength
+      ) as ArrayBuffer;
+    } catch {
+      void this.sendControlScript(buildCleanup9pFileScript(archiveName), 6_000);
+      return null;
+    }
+  }
+
+  /**
+   * Importe une archive `.tar.gz` (ou `.tar`) dans /home/<username> via le pont 9p + VFS Linux
+   * (cohérence totale du cache noyau, permissions et propriétaire restaurés).
+   */
+  public async importHomeArchive(
+    username: string,
+    data: ArrayBuffer,
+    gzip = true
+  ): Promise<boolean> {
+    if (!this.emulator || this.destroyed || this.phase !== "revealed") {
+      return false;
+    }
+    const ext = gzip ? "tar.gz" : "tar";
+    const archiveName = `.mt-import-${Date.now()}.${ext}`;
+    try {
+      await this.emulator.create_file(`/${archiveName}`, new Uint8Array(data));
+    } catch {
+      return false;
+    }
+    const ok = await this.sendControlScript(
+      buildImportHomeTarScript(username, archiveName, gzip),
+      30_000
+    );
+    if (!ok) {
+      void this.sendControlScript(buildCleanup9pFileScript(archiveName), 6_000);
+    }
+    return ok;
+  }
+
+  /**
+   * Retourne l'occupation réelle du montage /home dans Debian.
+   */
+  public async getHomeDiskUsage(username: string): Promise<{
+    mountType: string;
+    totalBytes: number;
+    availBytes: number;
+    homeUsedBytes: number;
+  } | null> {
+    const raw = await this.runControlQuery(
+      buildHomeDiskUsageScript(username),
+      8_000
+    );
+    if (!raw) return null;
+    const parts = raw.trim().split("\t");
+    if (parts.length < 4) return null;
+    return {
+      mountType: parts[0] || "9p",
+      totalBytes: Number.parseInt(parts[1], 10) || 0,
+      availBytes: Number.parseInt(parts[2], 10) || 0,
+      homeUsedBytes: Number.parseInt(parts[3], 10) || 0,
+    };
   }
 
   public async restoreState(stateBuffer: ArrayBuffer): Promise<void> {

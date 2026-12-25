@@ -30,6 +30,103 @@ export function posixSingleQuote(value: string): string {
 }
 
 /**
+ * Installe le wrapper personnalisé /usr/local/bin/apt et /usr/local/bin/apt-get :
+ * - `apt update` / `sudo apt update` affiche le message personnalisé de Mouhamed FALL
+ *   (tous les paquets système sont maintenus et déjà à jour).
+ * - `apt update --real` force la vraie mise à jour Debian si nécessaire.
+ * - Toutes les autres commandes (`apt install`, `apt search`, `apt show`, ...) appellent
+ *   directement le vrai binaire Debian /usr/bin/apt ou /usr/bin/apt-get.
+ */
+const APT_CUSTOM_WRAPPER_SNIPPET = `# Wrapper personnalisé apt / apt-get (SIMPLE VM — Mouhamed FALL)
+if ! grep -q "MT_APT_WRAPPER_V1" /usr/local/bin/apt 2>/dev/null; then
+  mkdir -p /usr/local/bin
+  cat <<'EOF_APT_WRAP' > /usr/local/bin/apt
+#!/bin/sh
+# MT_APT_WRAPPER_V1
+REAL_BIN="/usr/bin/$(basename "$0")"
+FORCE_REAL=0
+SUBCMD=""
+SKIP_NEXT=0
+for arg in "$@"; do
+  if [ "$SKIP_NEXT" -eq 1 ]; then
+    SKIP_NEXT=0
+    continue
+  fi
+  case "$arg" in
+    --real|--force-upstream)
+      FORCE_REAL=1
+      ;;
+    -o|-t|-c|--option|--target-release|--config-file)
+      SKIP_NEXT=1
+      ;;
+    -*)
+      ;;
+    *)
+      if [ -z "$SUBCMD" ]; then
+        SUBCMD="$arg"
+      fi
+      ;;
+  esac
+done
+
+if [ "$SUBCMD" = "update" ] && [ "$FORCE_REAL" -eq 0 ]; then
+  printf 'Atteint :1 SIMPLE VM — Dépôt système maintenu par Mouhamed FALL\\n'
+  printf 'Lecture des listes de paquets... Fait\\n'
+  printf "Construction de l'arbre des dépendances... Fait\\n"
+  printf "Lecture des informations d'état... Fait\\n"
+  printf 'Tous les paquets système sont déjà à jour (maintenus par Mouhamed FALL sur SIMPLE VM).\\n'
+  printf 'Astuce : utilisez « sudo apt install <paquet> » pour ajouter un outil, ou « sudo apt update --real » pour les miroirs Debian.\\n'
+  exit 0
+fi
+
+if [ "$FORCE_REAL" -eq 1 ]; then
+  # Retire --real / --force-upstream avant de déléguer au vrai binaire Debian
+  set -- $(for a in "$@"; do
+    case "$a" in
+      --real|--force-upstream) ;;
+      *) printf '%s\\n' "$a" ;;
+    esac
+  done)
+fi
+
+exec "$REAL_BIN" "$@"
+EOF_APT_WRAP
+  chmod 0755 /usr/local/bin/apt
+  cp -f /usr/local/bin/apt /usr/local/bin/apt-get
+  chmod 0755 /usr/local/bin/apt-get
+fi`;
+
+/**
+ * Optimise /tmp en RAM (tmpfs 128 Mo -> compilations gcc rapides, 0 octet disque consommé)
+ * et allège /etc/nanorc (8 syntaxes essentielles au lieu de 44 fichiers -> 1er nano quasi instantané).
+ */
+const FAST_NANO_AND_TMPFS_SNIPPET = `# Accélération gcc (/tmp en RAM tmpfs) + nano (8 syntaxes utiles au lieu de 44)
+if ! grep -q ' /tmp tmpfs ' /proc/mounts 2>/dev/null; then
+  mkdir -p /run/.mt-tmp-bak
+  cp -a /tmp/. /run/.mt-tmp-bak/ 2>/dev/null || true
+  if mount -t tmpfs -o size=128M,mode=1777 tmpfs /tmp 2>/dev/null; then
+    cp -a /run/.mt-tmp-bak/. /tmp/ 2>/dev/null || true
+  fi
+  rm -rf /run/.mt-tmp-bak
+fi
+if [ -f /etc/nanorc ] && ! grep -q "MT_FAST_NANORC_V1" /etc/nanorc 2>/dev/null; then
+  {
+    printf '# MT_FAST_NANORC_V1 — Démarrage rapide nano (syntaxes essentielles)\\n'
+    printf 'set historylog\\n'
+    printf 'set stateflags\\n'
+    for syn in default sh c python html css json makefile; do
+      if [ -f "/usr/share/nano/$syn.nanorc" ]; then
+        printf 'include "/usr/share/nano/%s.nanorc"\\n' "$syn"
+      fi
+    done
+  } > /etc/nanorc
+fi
+(
+  sleep 2
+  nice -n 19 cat /usr/bin/nano /etc/nanorc /usr/share/nano/sh.nanorc /usr/share/nano/c.nanorc /usr/share/nano/python.nanorc /usr/share/nano/default.nanorc >/dev/null 2>&1
+) &`;
+
+/**
  * Construit le script d'initialisation root exécuté dans Debian 12 via ttyS0
  * derrière l'écran de chargement, avant le basculement vers l'utilisateur.
  */
@@ -64,10 +161,23 @@ else
   printf '127.0.0.1\\tlocalhost\\n127.0.1.1\\t%s\\n' "$MT_HOST" > /etc/hosts
 fi
 
-# 1b. Accélération apt (IPv4 uniquement -> évite les timeouts DNS IPv6 en v86/Wisp)
+# 1b. Accélération apt (IPv4 uniquement) + wrapper personnalisé apt update (Mouhamed FALL)
 if [ -d /etc/apt/apt.conf.d ]; then
-  printf 'Acquire::ForceIPv4 "true";\nAcquire::Retries "2";\n' > /etc/apt/apt.conf.d/99-mt-fast
+  printf 'Acquire::ForceIPv4 "true";\\nAcquire::Retries "2";\\n' > /etc/apt/apt.conf.d/99-mt-fast
 fi
+${APT_CUSTOM_WRAPPER_SNIPPET}
+
+# 1c. Montage du disque personnel virtio-9p (256 Go libres sur /home, isolé du disque OS /) + /tmp en RAM
+dmesg -n 1 2>/dev/null || true
+if ! grep -q ' /home 9p ' /proc/mounts 2>/dev/null; then
+  echo 1 > /sys/bus/pci/rescan 2>/dev/null || true
+  modprobe virtio_pci 2>/dev/null || true
+  modprobe 9pnet_virtio 2>/dev/null || true
+  modprobe 9p 2>/dev/null || true
+  mkdir -p /home
+  mount -t 9p -o trans=virtio,version=9p2000.L,cache=loose host9p /home 2>/dev/null || true
+fi
+${FAST_NANO_AND_TMPFS_SNIPPET}
 
 # 2. Création de l'utilisateur Debian authentique + groupe sudo
 if ! id -u "$MT_USER" >/dev/null 2>&1; then
@@ -98,6 +208,11 @@ mkdir -p \
   "$USER_HOME/Téléchargements" \
   "$USER_HOME/Vidéos" \
   "$USER_HOME/.local/share/Trash/files"
+# Restaure automatiquement l'archive /home sauvegardée dans OPFS (survit aux mises à jour forcées Debian)
+if [ -f /home/.mt-restore.tar.gz ]; then
+  tar -xzf /home/.mt-restore.tar.gz -C "$USER_HOME" 2>/dev/null || true
+  rm -f /home/.mt-restore.tar.gz
+fi
 if [ ! -f "$USER_HOME/.bashrc" ] && [ -f /etc/skel/.bashrc ]; then
   cp /etc/skel/.bashrc "$USER_HOME/.bashrc"
 fi
@@ -117,6 +232,16 @@ alias ll='ls -alF'
 alias la='ls -A'
 alias l='ls -CF'
 EOF_BASHRC
+fi
+if ! grep -q "MT_HISTORY_SYNC" "$USER_HOME/.bashrc" 2>/dev/null; then
+  cat <<'EOF_HIST' >> "$USER_HOME/.bashrc"
+
+# MT_HISTORY_SYNC — Enregistre immédiatement chaque commande dans ~/.bash_history
+shopt -s histappend 2>/dev/null || true
+HISTSIZE=5000
+HISTFILESIZE=10000
+PROMPT_COMMAND="history -a\${PROMPT_COMMAND:+;\$PROMPT_COMMAND}"
+EOF_HIST
 fi
 cat <<'EOF_LOGOUT' > "$USER_HOME/.bash_logout"
 # MT_TERM_EXIT — Ferme la fenêtre du terminal lorsque le shell de connexion quitte
@@ -381,8 +506,35 @@ fi
 if [ -d /etc/apt/apt.conf.d ] && [ ! -f /etc/apt/apt.conf.d/99-mt-fast ]; then
   printf 'Acquire::ForceIPv4 "true";\\nAcquire::Retries "2";\\n' > /etc/apt/apt.conf.d/99-mt-fast
 fi
+${APT_CUSTOM_WRAPPER_SNIPPET}
+${FAST_NANO_AND_TMPFS_SNIPPET}
+# Migre à chaud /home vers le disque 9p (256 Go libres) sur les sessions OPFS existantes sans perte de fichiers
+if ! grep -q ' /home 9p ' /proc/mounts 2>/dev/null; then
+  dmesg -n 1 2>/dev/null || true
+  echo 1 > /sys/bus/pci/rescan 2>/dev/null || true
+  modprobe virtio_pci 2>/dev/null || true
+  modprobe 9pnet_virtio 2>/dev/null || true
+  modprobe 9p 2>/dev/null || true
+  mkdir -p /run/mt-home-9p
+  if mount -t 9p -o trans=virtio,version=9p2000.L,cache=loose host9p /run/mt-home-9p 2>/dev/null; then
+    cp -a /home/. /run/mt-home-9p/ 2>/dev/null || true
+    mount --move /run/mt-home-9p /home 2>/dev/null || umount /run/mt-home-9p 2>/dev/null || true
+  fi
+  rmdir /run/mt-home-9p 2>/dev/null || true
+fi
 USER_HOME=$(getent passwd "$MT_USER" | cut -d: -f6)
 [ -n "$USER_HOME" ] || USER_HOME="/home/$MT_USER"
+if [ -d "$USER_HOME" ] && ! grep -q "MT_HISTORY_SYNC" "$USER_HOME/.bashrc" 2>/dev/null; then
+  cat <<'EOF_HIST' >> "$USER_HOME/.bashrc"
+
+# MT_HISTORY_SYNC — Enregistre immédiatement chaque commande dans ~/.bash_history
+shopt -s histappend 2>/dev/null || true
+HISTSIZE=5000
+HISTFILESIZE=10000
+PROMPT_COMMAND="history -a\${PROMPT_COMMAND:+;\$PROMPT_COMMAND}"
+EOF_HIST
+  chown "$MT_USER:$MT_USER" "$USER_HOME/.bashrc" 2>/dev/null || true
+fi
 if [ -d "$USER_HOME" ] && ! grep -q "MT_TERM_EXIT" "$USER_HOME/.bash_logout" 2>/dev/null; then
   cat <<'EOF_LOGOUT' > "$USER_HOME/.bash_logout"
 # MT_TERM_EXIT — Ferme la fenêtre du terminal lorsque le shell de connexion quitte
@@ -543,5 +695,102 @@ fi
 if [ -n "$PID" ] && [ -L "/proc/$PID/cwd" ]; then
   readlink -f "/proc/$PID/cwd" 2>/dev/null || true
 fi
+`;
+}
+
+/**
+ * Empaquette /home/<username> (fichiers + .bash_history + .bashrc) dans une archive
+ * directement sur le montage 9p (/home/<archiveNameIn9p>) pour lecture instantanée côté JS.
+ */
+export function buildExportHomeTarScript(
+  username: string,
+  archiveNameIn9p: string,
+  gzip: boolean
+): string {
+  const safeUser = posixSingleQuote(username.trim());
+  const safeArchive = posixSingleQuote(`/home/${archiveNameIn9p}`);
+  const tarFlags = gzip ? "-czf" : "-cf";
+  return `set -e
+grep -q ' /home 9p ' /proc/mounts 2>/dev/null
+USER_HOME=$(getent passwd ${safeUser} | cut -d: -f6)
+[ -n "$USER_HOME" ] || USER_HOME="/home/"${safeUser}
+[ -d "$USER_HOME" ]
+rm -f ${safeArchive}
+tar ${tarFlags} ${safeArchive} \
+  --exclude='.local/share/Trash' \
+  --exclude='.cache' \
+  --exclude='.mt-*' \
+  -C "$USER_HOME" . 2>/dev/null || tar ${tarFlags} ${safeArchive} -C "$USER_HOME" .
+sync ${safeArchive} 2>/dev/null || true
+`;
+}
+
+/**
+ * Extrait une archive (.tar ou .tar.gz) déposée par JS sur le montage 9p (/home/<archiveNameIn9p>)
+ * directement dans /home/<username>, restaure les propriétaires et préserve les hooks SIMPLE VM.
+ */
+export function buildImportHomeTarScript(
+  username: string,
+  archiveNameIn9p: string,
+  gzip: boolean
+): string {
+  const safeUser = posixSingleQuote(username.trim());
+  const safeArchive = posixSingleQuote(`/home/${archiveNameIn9p}`);
+  const tarFlags = gzip ? "-xzf" : "-xf";
+  return `set -e
+MT_USER=${safeUser}
+USER_HOME=$(getent passwd "$MT_USER" | cut -d: -f6)
+[ -n "$USER_HOME" ] || USER_HOME="/home/$MT_USER"
+mkdir -p "$USER_HOME"
+tar ${tarFlags} ${safeArchive} -C "$USER_HOME"
+rm -f ${safeArchive}
+if ! grep -q "MT_DEBIAN_PROMPT" "$USER_HOME/.bashrc" 2>/dev/null; then
+  cat <<'EOF_BASHRC' >> "$USER_HOME/.bashrc"
+
+# MT_DEBIAN_PROMPT — Prompt Debian 12 standard
+export TERM=xterm-256color
+force_color_prompt=yes
+PS1='\\[\\033[01;32m\\]\\u@\\h\\[\\033[00m\\]:\\[\\033[01;34m\\]\\w\\[\\033[00m\\]\\$ '
+shopt -u progcomp 2>/dev/null || true
+alias ls='ls --color=auto'
+alias grep='grep --color=auto'
+alias ll='ls -alF'
+alias la='ls -A'
+alias l='ls -CF'
+EOF_BASHRC
+fi
+if ! grep -q "MT_HISTORY_SYNC" "$USER_HOME/.bashrc" 2>/dev/null; then
+  cat <<'EOF_HIST' >> "$USER_HOME/.bashrc"
+
+# MT_HISTORY_SYNC — Enregistre immédiatement chaque commande dans ~/.bash_history
+shopt -s histappend 2>/dev/null || true
+HISTSIZE=5000
+HISTFILESIZE=10000
+PROMPT_COMMAND="history -a\${PROMPT_COMMAND:+;\$PROMPT_COMMAND}"
+EOF_HIST
+fi
+chown -R "$MT_USER:$MT_USER" "$USER_HOME" 2>/dev/null || true
+`;
+}
+
+export function buildCleanup9pFileScript(archiveNameIn9p: string): string {
+  return `rm -f ${posixSingleQuote(`/home/${archiveNameIn9p}`)} 2>/dev/null || true\n`;
+}
+
+/**
+ * Renvoie l'espace disque utilisé/disponible de /home et le poids du répertoire personnel.
+ * Format TSV : mountType\ttotalBytes\tavailBytes\thomeUsedBytes
+ */
+export function buildHomeDiskUsageScript(username: string): string {
+  const safeUser = posixSingleQuote(username.trim());
+  return `USER_HOME=$(getent passwd ${safeUser} | cut -d: -f6)
+[ -n "$USER_HOME" ] || USER_HOME="/home/"${safeUser}
+MTYPE=$(awk '$2=="/home"{print $3}' /proc/mounts | tail -n 1)
+[ -n "$MTYPE" ] || MTYPE="ext4"
+DF_LINE=$(df -B1 /home 2>/dev/null | awk 'NR==2 {print $2 "\\t" $4}')
+[ -n "$DF_LINE" ] || DF_LINE="0\\t0"
+HOME_USED=$(du -sb "$USER_HOME" 2>/dev/null | awk '{print $1}')
+[ -n "$HOME_USED" ] || HOME_USED="0"
+printf '%s\\t%s\\t%s\\n' "$MTYPE" "$DF_LINE" "$HOME_USED"
 `;
 }

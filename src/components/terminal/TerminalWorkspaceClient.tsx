@@ -32,6 +32,16 @@ import {
   parseImportedSessionFile,
   triggerBrowserDownload,
 } from "@/lib/storage/session-portability";
+import {
+  ensurePcFolderPermission,
+  getLinkedPcFolder,
+  isPcFolderSyncSupported,
+  packPcFolderToTar,
+  pickAndLinkPcFolder,
+  unlinkPcFolder,
+  writeTarToPcFolder,
+  type LinkedPcFolderInfo,
+} from "@/lib/storage/pc-folder-sync";
 import { checkRelayConnectivity } from "@/lib/vm/relay-health";
 import { V86DebianController } from "@/lib/vm/v86-controller";
 import {
@@ -89,6 +99,7 @@ export default function TerminalWorkspaceClient() {
     canInstallPwa,
     promptInstallPwa,
     refreshOfflineReadiness,
+    registerBeforeReloadHook,
   } = usePwa();
 
   const controllerRef = useRef<V86DebianController | null>(null);
@@ -101,6 +112,7 @@ export default function TerminalWorkspaceClient() {
   const didInitialAutoSaveRef = useRef(false);
   const isReturningHomeRef = useRef(false);
   const importInputRef = useRef<HTMLInputElement | null>(null);
+  const importHomeInputRef = useRef<HTMLInputElement | null>(null);
 
   const [credentials, setCredentials] = useState(initialIntent.credentials);
   const [status, setStatus] = useState<VMLifecycleStatus>("idle");
@@ -126,8 +138,25 @@ export default function TerminalWorkspaceClient() {
   const [isSavingSession, setIsSavingSession] = useState(false);
   const [lastSavedAt, setLastSavedAt] = useState<string | null>(null);
   const [actionFeedback, setActionFeedback] = useState<string | null>(null);
+  const [pcSyncSupported, setPcSyncSupported] = useState(false);
+  const [linkedPcFolder, setLinkedPcFolder] = useState<LinkedPcFolderInfo | null>(
+    null
+  );
+  const [pcSyncBusy, setPcSyncBusy] = useState(false);
+  const [pcSyncFeedback, setPcSyncFeedback] = useState<string | null>(null);
   const [viewportHeight, setViewportHeight] = useState<number | null>(null);
   const [isVirtualKeyboardOpen, setIsVirtualKeyboardOpen] = useState(false);
+
+  // Détecte le support File System Access API et recharge un éventuel dossier PC lié
+  useEffect(() => {
+    const supported = isPcFolderSyncSupported();
+    setPcSyncSupported(supported);
+    if (supported) {
+      void getLinkedPcFolder().then((info) => {
+        if (info) setLinkedPcFolder(info);
+      });
+    }
+  }, []);
 
   // Adaptation temps réel au viewport mobile & au clavier virtuel (iOS/Android visualViewport)
   useEffect(() => {
@@ -439,6 +468,7 @@ export default function TerminalWorkspaceClient() {
       imageUrl: string;
       stateUrl: string;
       resumeSavedSession: boolean;
+      restoreHomeArchive?: boolean;
       overrideRelayUrl?: string;
       overrideRelayType?: NetworkRelayType;
     }) => {
@@ -446,7 +476,7 @@ export default function TerminalWorkspaceClient() {
       void opfsStorage.requestPersistence();
 
       // Force automatiquement la migration vers la nouvelle image Debian complète (avec gcc, ssh, etc.)
-      // sans effacer hors-ligne et en préservant le nom d'utilisateur et le hostname.
+      // sans effacer hors-ligne et en préservant identifiants + archive /home OPFS.
       const purged = await opfsStorage.purgeIncompatibleLegacyCaches({
         expectedDiskSha256: runtimeConfig.debianImageSha256,
         expectedStateUrl: params.stateUrl,
@@ -464,7 +494,7 @@ export default function TerminalWorkspaceClient() {
       if (purged.purgedSession) {
         setLastSavedAt(null);
         flashFeedback(
-          "Mise à jour forcée : nouvelle image Debian complète (gcc, ssh, python3, git, nmap...)"
+          "Mise à jour forcée : nouvelle version Debian — restauration automatique de vos fichiers & historique"
         );
       }
 
@@ -581,10 +611,26 @@ export default function TerminalWorkspaceClient() {
           }
         }
 
+        // Restaure automatiquement l'archive /home sauvegardée dans OPFS (fichiers + .bash_history)
+        // lors d'une mise à jour forcée ou reprise, sauf si l'utilisateur a explicitement réinitialisé.
+        let homeArchiveBuffer: ArrayBuffer | undefined;
+        if (params.restoreHomeArchive !== false) {
+          const savedHome = await opfsStorage.loadUserHomeArchive();
+          if (
+            savedHome &&
+            (purged.purgedSession ||
+              params.resumeSavedSession ||
+              savedHome.metadata.username === effectiveCredentials.username)
+          ) {
+            homeArchiveBuffer = savedHome.buffer;
+          }
+        }
+
         await startVM(
           {
             ...diskMedia,
             stateBuffer: initStateBuffer,
+            homeArchiveBuffer,
             biosBuffer: biosAssets.biosBuffer,
             vgaBiosBuffer: biosAssets.vgaBiosBuffer,
             isSavedUserSession: false,
@@ -623,7 +669,7 @@ export default function TerminalWorkspaceClient() {
     [hydrateFromOpfsAndBoot, initialIntent, runtimeConfig]
   );
 
-  // Sauvegarde manuelle & automatique de l'état mémoire v86 dans OPFS
+  // Sauvegarde manuelle & automatique de /home (.tar.gz) + état mémoire v86 dans OPFS
   const handleSaveSession = useCallback(
     async (silent = false) => {
       if (!controllerRef.current || status !== "ready" || isSavingSession) {
@@ -631,6 +677,18 @@ export default function TerminalWorkspaceClient() {
       }
       setIsSavingSession(true);
       try {
+        // 1. Sauvegarde durable et portable de /home/<user> (.tar.gz) dans OPFS (survit aux updates Debian)
+        const homeArchive = await controllerRef.current
+          .exportHomeArchive(credentials.username, true)
+          .catch(() => null);
+        if (homeArchive && homeArchive.byteLength > 0) {
+          await opfsStorage.saveUserHomeArchive(homeArchive, {
+            username: credentials.username,
+            hostname: credentials.hostname,
+          });
+        }
+
+        // 2. Sauvegarde de l'état mémoire complet v86 pour reprise instantanée en 1 clic
         const stateBuffer = await controllerRef.current.saveState();
         if (!cleanBootStateRef.current && !bootMediaRef.current?.isSavedUserSession) {
           cleanBootStateRef.current = stateBuffer;
@@ -645,8 +703,25 @@ export default function TerminalWorkspaceClient() {
           resumeSavedSession: true,
         });
         setLastSavedAt(meta.updatedAt);
+
+        // 3. Si un dossier réel du PC est déjà lié avec permission accordée, synchronise en silence sur sauvegarde manuelle
+        if (!silent && linkedPcFolder?.granted) {
+          const tarBuf = await controllerRef.current
+            .exportHomeArchive(credentials.username, false)
+            .catch(() => null);
+          if (tarBuf) {
+            await writeTarToPcFolder(tarBuf, linkedPcFolder.handle).catch(
+              () => undefined
+            );
+          }
+        }
+
         if (!silent) {
-          flashFeedback("Session sauvegardée dans OPFS");
+          flashFeedback(
+            linkedPcFolder?.granted
+              ? `Session & /home sauvegardés (OPFS + dossier PC « ${linkedPcFolder.name} »)`
+              : "Session & fichiers /home sauvegardés dans OPFS"
+          );
         }
       } catch (err) {
         if (!silent) {
@@ -661,13 +736,228 @@ export default function TerminalWorkspaceClient() {
       }
     },
     [
-      credentials.hostname,
-      credentials.username,
+      credentials,
       flashFeedback,
       isSavingSession,
+      linkedPcFolder,
+      runtimeConfig.debianImageSha256,
       status,
     ]
   );
+
+  // Sauvegarde d'urgence automatique avant tout rechargement forcé du Service Worker (0 perte de données)
+  useEffect(() => {
+    return registerBeforeReloadHook(async () => {
+      if (controllerRef.current && status === "ready") {
+        await handleSaveSession(true);
+      }
+    });
+  }, [handleSaveSession, registerBeforeReloadHook, status]);
+
+  // Export léger de /home/<user> au format .tar.gz (portable PC <-> téléphone)
+  const handleExportHomeFiles = useCallback(async () => {
+    if (!controllerRef.current || status !== "ready") return;
+    setIsSavingSession(true);
+    try {
+      const archive = await controllerRef.current.exportHomeArchive(
+        credentials.username,
+        true
+      );
+      if (!archive || archive.byteLength === 0) {
+        throw new Error("Impossible d'empaqueter le répertoire personnel.");
+      }
+      await opfsStorage.saveUserHomeArchive(archive, {
+        username: credentials.username,
+        hostname: credentials.hostname,
+      });
+      const dateStamp = new Date().toISOString().slice(0, 10);
+      const safeUser = credentials.username.replace(/[^a-zA-Z0-9_-]/g, "_");
+      const filename = `simple-vm-home-${safeUser}-${dateStamp}.tar.gz`;
+      triggerBrowserDownload(
+        new Blob([archive], { type: "application/gzip" }),
+        filename
+      );
+      flashFeedback(`Fichiers /home exportés (${filename})`);
+    } catch (err) {
+      flashFeedback(
+        err instanceof Error
+          ? `Erreur export /home : ${err.message}`
+          : "Impossible d'exporter /home"
+      );
+    } finally {
+      setIsSavingSession(false);
+    }
+  }, [credentials.hostname, credentials.username, flashFeedback, status]);
+
+  // Import à chaud d'une archive .tar.gz / .tar dans /home/<user> (sans redémarrer Debian)
+  const handleImportHomeFiles = useCallback(
+    async (file: File) => {
+      if (!controllerRef.current || status !== "ready") return;
+      setIsSavingSession(true);
+      try {
+        const buffer = await file.arrayBuffer();
+        const bytes = new Uint8Array(buffer);
+        const isGzip =
+          bytes.byteLength >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b;
+        const ok = await controllerRef.current.importHomeArchive(
+          credentials.username,
+          buffer,
+          isGzip
+        );
+        if (!ok) {
+          throw new Error("Archive invalide ou extraction échouée dans Debian.");
+        }
+        // Sauvegarde immédiatement le nouvel état /home dans OPFS
+        const freshArchive = await controllerRef.current
+          .exportHomeArchive(credentials.username, true)
+          .catch(() => null);
+        if (freshArchive) {
+          await opfsStorage.saveUserHomeArchive(freshArchive, {
+            username: credentials.username,
+            hostname: credentials.hostname,
+          });
+        }
+        triggerFilesRefresh();
+        flashFeedback(`Fichiers importés dans /home/${credentials.username}`);
+      } catch (err) {
+        flashFeedback(
+          err instanceof Error
+            ? `Erreur import /home : ${err.message}`
+            : "Impossible d'importer l'archive /home"
+        );
+      } finally {
+        setIsSavingSession(false);
+      }
+    },
+    [
+      credentials.hostname,
+      credentials.username,
+      flashFeedback,
+      status,
+      triggerFilesRefresh,
+    ]
+  );
+
+  // Liaison & synchronisation bidirectionnelle avec un vrai dossier local du PC
+  const handleLinkPcFolder = useCallback(async () => {
+    setPcSyncBusy(true);
+    setPcSyncFeedback(null);
+    try {
+      const info = await pickAndLinkPcFolder();
+      if (!info) return;
+      setLinkedPcFolder(info);
+      setPcSyncFeedback(`Dossier « ${info.name} » lié avec succès.`);
+      flashFeedback(`Dossier PC « ${info.name} » lié`);
+    } catch (err) {
+      setPcSyncFeedback(
+        err instanceof Error ? err.message : "Impossible de lier ce dossier."
+      );
+    } finally {
+      setPcSyncBusy(false);
+    }
+  }, [flashFeedback]);
+
+  const handleSyncToPcFolder = useCallback(async () => {
+    if (!controllerRef.current || status !== "ready" || !linkedPcFolder) return;
+    setPcSyncBusy(true);
+    setPcSyncFeedback(null);
+    try {
+      const granted = await ensurePcFolderPermission(
+        linkedPcFolder.handle,
+        "readwrite",
+        true
+      );
+      if (!granted) {
+        setPcSyncFeedback("Autorisation d'écriture refusée par le navigateur.");
+        return;
+      }
+      setLinkedPcFolder((prev) => (prev ? { ...prev, granted: true } : null));
+      const tarBuf = await controllerRef.current.exportHomeArchive(
+        credentials.username,
+        false
+      );
+      if (!tarBuf) {
+        throw new Error("Impossible de lire /home depuis Debian.");
+      }
+      const res = await writeTarToPcFolder(tarBuf, linkedPcFolder.handle);
+      const msg = `${res.filesWritten} fichier(s) copié(s) vers « ${linkedPcFolder.name} »`;
+      setPcSyncFeedback(msg);
+      flashFeedback(msg);
+    } catch (err) {
+      setPcSyncFeedback(
+        err instanceof Error
+          ? `Erreur synchro PC : ${err.message}`
+          : "Échec de la synchronisation vers le PC."
+      );
+    } finally {
+      setPcSyncBusy(false);
+    }
+  }, [credentials.username, flashFeedback, linkedPcFolder, status]);
+
+  const handleImportFromPcFolder = useCallback(async () => {
+    if (!controllerRef.current || status !== "ready" || !linkedPcFolder) return;
+    setPcSyncBusy(true);
+    setPcSyncFeedback(null);
+    try {
+      const granted = await ensurePcFolderPermission(
+        linkedPcFolder.handle,
+        "read",
+        true
+      );
+      if (!granted) {
+        setPcSyncFeedback("Autorisation de lecture refusée par le navigateur.");
+        return;
+      }
+      const packed = await packPcFolderToTar(linkedPcFolder.handle);
+      if (packed.filesPacked === 0) {
+        setPcSyncFeedback(`Le dossier « ${linkedPcFolder.name} » est vide.`);
+        return;
+      }
+      const ok = await controllerRef.current.importHomeArchive(
+        credentials.username,
+        packed.tarBuffer,
+        false
+      );
+      if (!ok) {
+        throw new Error("Échec de l'importation dans /home Debian.");
+      }
+      const freshArchive = await controllerRef.current
+        .exportHomeArchive(credentials.username, true)
+        .catch(() => null);
+      if (freshArchive) {
+        await opfsStorage.saveUserHomeArchive(freshArchive, {
+          username: credentials.username,
+          hostname: credentials.hostname,
+        });
+      }
+      triggerFilesRefresh();
+      const msg = `${packed.filesPacked} fichier(s) importé(s) depuis « ${linkedPcFolder.name} »`;
+      setPcSyncFeedback(msg);
+      flashFeedback(msg);
+    } catch (err) {
+      setPcSyncFeedback(
+        err instanceof Error
+          ? `Erreur import PC : ${err.message}`
+          : "Échec de l'import depuis le PC."
+      );
+    } finally {
+      setPcSyncBusy(false);
+    }
+  }, [
+    credentials.hostname,
+    credentials.username,
+    flashFeedback,
+    linkedPcFolder,
+    status,
+    triggerFilesRefresh,
+  ]);
+
+  const handleUnlinkPcFolder = useCallback(async () => {
+    await unlinkPcFolder();
+    setLinkedPcFolder(null);
+    setPcSyncFeedback("Dossier PC délié.");
+    flashFeedback("Dossier PC délié");
+  }, [flashFeedback]);
 
   // 1ʳᵉ sauvegarde automatique rapide (4s après boot) + sauvegarde périodique (60s)
   useEffect(() => {
@@ -895,7 +1185,10 @@ export default function TerminalWorkspaceClient() {
   );
 
   const handleResetMachine = useCallback(async () => {
-    await opfsStorage.clearSavedSession();
+    await Promise.all([
+      opfsStorage.clearSavedSession(),
+      opfsStorage.clearUserHomeArchive(),
+    ]);
     setLastSavedAt(null);
     flashFeedback("Session réinitialisée — redémarrage propre de Debian");
 
@@ -908,6 +1201,7 @@ export default function TerminalWorkspaceClient() {
       imageUrl: effectiveImageUrl,
       stateUrl: effectiveStateUrl,
       resumeSavedSession: false,
+      restoreHomeArchive: false,
     });
   }, [flashFeedback, hydrateFromOpfsAndBoot, initialIntent, runtimeConfig]);
 
@@ -1101,6 +1395,19 @@ export default function TerminalWorkspaceClient() {
           const file = e.target.files?.[0];
           e.target.value = "";
           if (file) void handleImportSessionFile(file);
+        }}
+      />
+
+      {/* Input caché pour l'import léger de fichiers /home (.tar.gz / .tgz / .tar) */}
+      <input
+        ref={importHomeInputRef}
+        type="file"
+        accept=".tar.gz,.tgz,.tar,application/gzip,application/x-tar"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = "";
+          if (file) void handleImportHomeFiles(file);
         }}
       />
 
@@ -1697,6 +2004,16 @@ export default function TerminalWorkspaceClient() {
         onSaveSession={() => handleSaveSession(false)}
         onExportSession={handleExportSession}
         onTriggerImportSession={() => importInputRef.current?.click()}
+        onExportHomeFiles={handleExportHomeFiles}
+        onTriggerImportHomeFiles={() => importHomeInputRef.current?.click()}
+        pcSyncSupported={pcSyncSupported}
+        linkedPcFolderName={linkedPcFolder?.name ?? null}
+        pcSyncBusy={pcSyncBusy}
+        pcSyncFeedback={pcSyncFeedback}
+        onLinkPcFolder={handleLinkPcFolder}
+        onSyncToPcFolder={handleSyncToPcFolder}
+        onImportFromPcFolder={handleImportFromPcFolder}
+        onUnlinkPcFolder={handleUnlinkPcFolder}
         onResetMachine={handleResetMachine}
         onPurgeAllCache={handlePurgeAllCache}
       />

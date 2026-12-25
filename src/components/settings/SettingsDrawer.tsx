@@ -3,8 +3,11 @@
 import { useEffect, useState } from "react";
 import {
   AlertTriangle,
+  ArrowDownToLine,
+  ArrowUpFromLine,
   CheckCircle2,
   Download,
+  FolderSync,
   HardDrive,
   KeyRound,
   Loader2,
@@ -18,6 +21,7 @@ import {
   ShieldCheck,
   Sun,
   Trash2,
+  Unlink,
   Upload,
   User,
   Wifi,
@@ -66,12 +70,24 @@ interface SettingsDrawerProps {
   onSaveSession: () => Promise<void>;
   onExportSession: () => Promise<void>;
   onTriggerImportSession: () => void;
+  onExportHomeFiles: () => Promise<void>;
+  onTriggerImportHomeFiles: () => void;
+  pcSyncSupported: boolean;
+  linkedPcFolderName: string | null;
+  pcSyncBusy: boolean;
+  pcSyncFeedback: string | null;
+  onLinkPcFolder: () => Promise<void>;
+  onSyncToPcFolder: () => Promise<void>;
+  onImportFromPcFolder: () => Promise<void>;
+  onUnlinkPcFolder: () => Promise<void>;
   onResetMachine: () => Promise<void>;
   onPurgeAllCache: () => Promise<void>;
 }
 
 function formatBytes(bytes: number): string {
-  if (!bytes || bytes <= 0) return "0 Mo";
+  if (!bytes || bytes <= 0) return "0 o";
+  if (bytes < 1024) return `${bytes} o`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} Ko`;
   if (bytes >= 1024 * 1024 * 1024) {
     return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} Go`;
   }
@@ -95,6 +111,16 @@ export function SettingsDrawer({
   onSaveSession,
   onExportSession,
   onTriggerImportSession,
+  onExportHomeFiles,
+  onTriggerImportHomeFiles,
+  pcSyncSupported,
+  linkedPcFolderName,
+  pcSyncBusy,
+  pcSyncFeedback,
+  onLinkPcFolder,
+  onSyncToPcFolder,
+  onImportFromPcFolder,
+  onUnlinkPcFolder,
   onResetMachine,
   onPurgeAllCache,
 }: SettingsDrawerProps) {
@@ -568,12 +594,12 @@ export function SettingsDrawer({
             </div>
           </section>
 
-          {/* SECTION 4 : Sauvegarde, Portabilité & Espace OPFS */}
+          {/* SECTION 4 : Stockage Durable (/home 256 Go, Dossier PC, OPFS) */}
           <section className="space-y-3">
             <div className="flex items-center justify-between">
               <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--accent-primary)] flex items-center gap-1.5">
                 <HardDrive className="w-3.5 h-3.5" />
-                Sauvegarde &amp; Stockage local (OPFS)
+                Stockage Durable &amp; Sauvegarde
               </h3>
               <button
                 type="button"
@@ -587,10 +613,140 @@ export function SettingsDrawer({
               </button>
             </div>
 
+            {/* 4A. Mes fichiers /home (256 Go libres, export/import léger .tar.gz) */}
+            <div className="rounded-xl border border-emerald-500/35 bg-emerald-500/5 p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <p className="text-xs font-bold text-[var(--text-primary)]">
+                    Disque personnel <code>/home/{currentUsername}</code>
+                  </p>
+                  <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                    256 Go disponibles · fichiers &amp; historique Bash préservés
+                    à chaque mise à jour.
+                  </p>
+                </div>
+                <span className="shrink-0 text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-500">
+                  9p · 256 Go
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    void onExportHomeFiles().then(() => refreshStorage())
+                  }
+                  disabled={!vmReady || isSavingSession || pcSyncBusy}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white px-2.5 py-2 text-xs font-semibold transition-colors cursor-pointer"
+                  title="Télécharger une archive légère (.tar.gz) de vos fichiers et de votre historique"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Exporter .tar.gz
+                </button>
+                <button
+                  type="button"
+                  onClick={onTriggerImportHomeFiles}
+                  disabled={!vmReady || isSavingSession || pcSyncBusy}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-emerald-500/40 bg-[var(--bg-primary)] hover:border-emerald-500 disabled:opacity-40 px-2.5 py-2 text-xs font-semibold transition-colors cursor-pointer"
+                  title="Importer une archive (.tar.gz ou .tar) dans votre /home sans redémarrer"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  Importer .tar.gz
+                </button>
+              </div>
+
+              {/* 4B. Synchronisation avec un vrai dossier du PC (File System Access API) */}
+              <div className="pt-3 border-t border-emerald-500/20 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold flex items-center gap-1.5">
+                    <FolderSync className="w-3.5 h-3.5 text-emerald-500" />
+                    Dossier réel du PC (stockage à vie)
+                  </span>
+                  {linkedPcFolderName && (
+                    <span className="font-terminal text-[10px] px-2 py-0.5 rounded bg-[var(--bg-primary)] border border-[var(--border-subtle)] truncate max-w-[140px]">
+                      {linkedPcFolderName}
+                    </span>
+                  )}
+                </div>
+
+                {pcSyncSupported ? (
+                  linkedPcFolderName ? (
+                    <div className="space-y-2">
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void onSyncToPcFolder()}
+                          disabled={!vmReady || pcSyncBusy}
+                          className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] disabled:opacity-40 text-[var(--accent-contrast)] px-2.5 py-2 text-xs font-semibold transition-colors cursor-pointer"
+                          title="Copier /home vers votre dossier local sur le PC"
+                        >
+                          {pcSyncBusy ? (
+                            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                          ) : (
+                            <ArrowUpFromLine className="w-3.5 h-3.5" />
+                          )}
+                          Vers le PC
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void onImportFromPcFolder()}
+                          disabled={!vmReady || pcSyncBusy}
+                          className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-primary)] hover:border-[var(--border-strong)] disabled:opacity-40 px-2.5 py-2 text-xs font-semibold transition-colors cursor-pointer"
+                          title="Importer les fichiers de votre dossier PC dans /home"
+                        >
+                          <ArrowDownToLine className="w-3.5 h-3.5" />
+                          Depuis le PC
+                        </button>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void onUnlinkPcFolder()}
+                        disabled={pcSyncBusy}
+                        className="w-full inline-flex items-center justify-center gap-1 text-[11px] text-[var(--text-muted)] hover:text-red-500 py-0.5 transition-colors cursor-pointer"
+                      >
+                        <Unlink className="w-3 h-3" />
+                        Délier ce dossier PC
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
+                        Liez un vrai dossier de votre ordinateur (ex.{" "}
+                        <code>Documents/SimpleVM</code>) pour conserver vos
+                        projets même si le navigateur est vidé.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => void onLinkPcFolder()}
+                        disabled={pcSyncBusy}
+                        className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-primary)] hover:bg-[var(--bg-elevated)] disabled:opacity-40 px-3 py-2 text-xs font-semibold transition-colors cursor-pointer"
+                      >
+                        <FolderSync className="w-3.5 h-3.5 text-emerald-500" />
+                        Lier un dossier de mon PC
+                      </button>
+                    </div>
+                  )
+                ) : (
+                  <p className="text-[11px] text-[var(--text-muted)]">
+                    Sur mobile ou ce navigateur, vos fichiers sont sauvegardés
+                    automatiquement dans OPFS et exportables en{" "}
+                    <code>.tar.gz</code> ci-dessus.
+                  </p>
+                )}
+
+                {pcSyncFeedback && (
+                  <p className="text-[11px] text-emerald-500 bg-[var(--bg-primary)] border border-emerald-500/30 rounded-lg px-2.5 py-1.5">
+                    {pcSyncFeedback}
+                  </p>
+                )}
+              </div>
+            </div>
+
+            {/* 4C. Session complète v86 (OPFS) */}
             <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-secondary)] p-4 space-y-3">
               <div className="flex items-center justify-between text-xs">
                 <span className="text-[var(--text-muted)]">
-                  Sauvegarde auto (toutes les 3 min)
+                  Sauvegarde auto (toutes les 60 s)
                 </span>
                 <span className="font-terminal font-semibold text-emerald-500">
                   {lastSavedAt
@@ -621,7 +777,7 @@ export function SettingsDrawer({
                   className="inline-flex items-center justify-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-primary)] hover:border-[var(--border-strong)] disabled:opacity-40 px-2.5 py-2 text-xs font-semibold transition-colors cursor-pointer"
                 >
                   <Download className="w-3.5 h-3.5" />
-                  Exporter
+                  Snapshot
                 </button>
                 <button
                   type="button"
@@ -646,6 +802,14 @@ export function SettingsDrawer({
                       {storageReport.persisted && (
                         <ShieldCheck className="inline w-3.5 h-3.5 text-emerald-500 ml-0.5" />
                       )}
+                    </span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="text-[var(--text-muted)]">
+                      Archive /home (.tar.gz)
+                    </span>
+                    <span className="font-terminal text-emerald-500 font-semibold">
+                      {formatBytes(storageReport.savedHomeBytes)}
                     </span>
                   </div>
                   <div className="flex items-center justify-between">

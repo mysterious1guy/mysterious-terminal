@@ -29,6 +29,7 @@ interface PwaContextValue {
   dismissUpdate: () => void;
   promptInstallPwa: () => Promise<boolean>;
   refreshOfflineReadiness: () => Promise<void>;
+  registerBeforeReloadHook: (hook: () => Promise<void>) => () => void;
 }
 
 const PwaContext = createContext<PwaContextValue | null>(null);
@@ -43,6 +44,14 @@ export function PwaProvider({ children }: { children: React.ReactNode }) {
   const [isStandalonePwa, setIsStandalonePwa] = useState(false);
   const [updateAvailable, setUpdateAvailable] = useState(false);
   const waitingWorkerRef = useRef<ServiceWorker | null>(null);
+  const beforeReloadHooksRef = useRef<Set<() => Promise<void>>>(new Set());
+
+  const registerBeforeReloadHook = useCallback((hook: () => Promise<void>) => {
+    beforeReloadHooksRef.current.add(hook);
+    return () => {
+      beforeReloadHooksRef.current.delete(hook);
+    };
+  }, []);
 
   const refreshOfflineReadiness = useCallback(async () => {
     const [cached, persisted] = await Promise.all([
@@ -103,7 +112,19 @@ export function PwaProvider({ children }: { children: React.ReactNode }) {
           // Ignore sessionStorage errors
         }
         reloading = true;
-        window.location.reload();
+        // Sauvegarde d'urgence de la session et de /home avant le rechargement forcé (max 6s)
+        const hooks = Array.from(beforeReloadHooksRef.current);
+        if (hooks.length > 0) {
+          const saveAll = Promise.allSettled(hooks.map((fn) => fn()));
+          const timeout = new Promise<void>((resolve) =>
+            window.setTimeout(resolve, 6_000)
+          );
+          void Promise.race([saveAll, timeout]).finally(() => {
+            window.location.reload();
+          });
+        } else {
+          window.location.reload();
+        }
       };
 
       const activateWaitingWorker = (worker: ServiceWorker | null) => {
@@ -225,6 +246,7 @@ export function PwaProvider({ children }: { children: React.ReactNode }) {
       dismissUpdate,
       promptInstallPwa,
       refreshOfflineReadiness,
+      registerBeforeReloadHook,
     }),
     [
       isOnline,
@@ -238,6 +260,7 @@ export function PwaProvider({ children }: { children: React.ReactNode }) {
       dismissUpdate,
       promptInstallPwa,
       refreshOfflineReadiness,
+      registerBeforeReloadHook,
     ]
   );
 
