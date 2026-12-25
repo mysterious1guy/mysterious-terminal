@@ -33,16 +33,19 @@ import {
 } from "@/lib/vm/session-intent";
 import { usePwa } from "@/components/pwa/PwaContext";
 import { FeedbackModal } from "@/components/feedback/FeedbackModal";
+import { ConfirmDeleteSessionModal } from "@/components/storage/ConfirmDeleteSessionModal";
+import { StorageUpdateModal } from "@/components/storage/StorageUpdateModal";
 import { ThemeToggleButton } from "@/components/theme/ThemeToggleButton";
+import {
+  deleteWorkspaceSubdirOnPc,
+  getLinkedPcFolder,
+  type LinkedPcFolderInfo,
+} from "@/lib/storage/pc-folder-sync";
 import type { SavedSessionMetadata, UserHomeArchiveMetadata } from "@/types/vm";
 
 function formatBytesSmart(bytes: number): string {
   if (bytes < 1024) return `${bytes} o`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} Ko`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} Mo`;
-}
-
-function formatBytesMB(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} Mo`;
 }
 
@@ -84,6 +87,10 @@ export function LandingPageClient() {
   );
   const [checkingSession, setCheckingSession] = useState(true);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const [linkedPcFolder, setLinkedPcFolder] = useState<LinkedPcFolderInfo | null>(
+    null
+  );
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
 
   useEffect(() => {
     const prefs = loadUserPreferences();
@@ -105,13 +112,15 @@ export function LandingPageClient() {
             setHostname(purged.preservedCredentials.hostname);
           }
         }
-        const [meta, homeMeta] = await Promise.all([
+        const [meta, homeMeta, pcFolder] = await Promise.all([
           opfsStorage.getSavedSessionMetadata(),
           opfsStorage.getUserHomeArchiveMetadata(),
+          getLinkedPcFolder(prefs.username || DEFAULT_CREDENTIALS.username),
         ]);
         if (active) {
           setSavedSession(meta);
           setSavedHome(homeMeta);
+          setLinkedPcFolder(pcFolder);
         }
       })
       .finally(() => {
@@ -175,14 +184,21 @@ export function LandingPageClient() {
     router.push("/terminal");
   };
 
-  const handleDiscardSavedSession = async () => {
-    await opfsStorage.clearSavedSession();
+  const handleConfirmedDeleteSession = async (options: {
+    deletePcFolder: boolean;
+  }) => {
+    const targetUser =
+      savedSession?.username || savedHome?.username || username;
+    if (options.deletePcFolder) {
+      await deleteWorkspaceSubdirOnPc(targetUser);
+    }
+    await Promise.all([
+      opfsStorage.clearSavedSession(),
+      opfsStorage.clearUserHomeArchive(),
+    ]);
     setSavedSession(null);
-  };
-
-  const handleDiscardSavedHome = async () => {
-    await opfsStorage.clearUserHomeArchive();
     setSavedHome(null);
+    setConfirmDeleteOpen(false);
   };
 
   return (
@@ -361,16 +377,16 @@ export function LandingPageClient() {
                         {savedSession.username}@{savedSession.hostname}
                       </h2>
                       <p className="text-xs text-[var(--text-muted)] mt-0.5">
-                        Enregistrée le {formatDateFR(savedSession.updatedAt)} ·{" "}
-                        {formatBytesMB(savedSession.stateSizeBytes)}
+                        Enregistrée automatiquement le{" "}
+                        {formatDateFR(savedSession.updatedAt)}
                       </p>
                     </div>
                   </div>
                   <button
                     type="button"
-                    onClick={() => void handleDiscardSavedSession()}
-                    className="p-2 rounded-lg text-[var(--text-muted)] hover:text-[var(--accent-primary)] hover:bg-[var(--bg-elevated)] transition-colors cursor-pointer"
-                    title="Supprimer cette session sauvegardée"
+                    onClick={() => setConfirmDeleteOpen(true)}
+                    className="p-2 rounded-lg text-[var(--text-muted)] hover:text-red-500 hover:bg-red-500/10 transition-colors cursor-pointer"
+                    title="Supprimer définitivement cette session (confirmation requise)"
                   >
                     <Trash2 className="w-4 h-4" />
                   </button>
@@ -412,9 +428,9 @@ export function LandingPageClient() {
                   </div>
                   <button
                     type="button"
-                    onClick={() => void handleDiscardSavedHome()}
-                    className="p-2 rounded-lg text-[var(--text-muted)] hover:text-[var(--accent-primary)] hover:bg-[var(--bg-elevated)] transition-colors cursor-pointer"
-                    title="Supprimer cette archive /home"
+                    onClick={() => setConfirmDeleteOpen(true)}
+                    className="p-2 rounded-lg text-[var(--text-muted)] hover:text-red-500 hover:bg-red-500/10 transition-colors cursor-pointer"
+                    title="Supprimer définitivement vos fichiers sauvegardés (confirmation requise)"
                   >
                     <Trash2 className="w-4 h-4" />
                   </button>
@@ -608,6 +624,30 @@ export function LandingPageClient() {
         onClose={() => setFeedbackOpen(false)}
         defaultAuthor={username !== DEFAULT_CREDENTIALS.username ? username : ""}
         pagePath="/"
+      />
+
+      <StorageUpdateModal
+        username={savedSession?.username || savedHome?.username || username}
+        alreadyLinkedFolder={linkedPcFolder}
+        onLinkedFolder={(info) => setLinkedPcFolder(info)}
+      />
+
+      <ConfirmDeleteSessionModal
+        open={confirmDeleteOpen}
+        title="Supprimer définitivement votre session ?"
+        description={`Cette action effacera la session ${
+          savedSession?.username || savedHome?.username || username
+        }@${
+          savedSession?.hostname || savedHome?.hostname || hostname
+        } ainsi que tous les fichiers et l'historique Bash enregistrés. Cette opération est irréversible.`}
+        confirmKeyword={
+          savedSession?.username || savedHome?.username || username
+        }
+        pcWorkspaceFolderName={
+          linkedPcFolder ? linkedPcFolder.workspaceFolderName : null
+        }
+        onCancel={() => setConfirmDeleteOpen(false)}
+        onConfirm={handleConfirmedDeleteSession}
       />
     </div>
   );

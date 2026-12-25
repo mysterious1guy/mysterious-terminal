@@ -527,18 +527,19 @@ fi
 ${APT_CUSTOM_WRAPPER_SNIPPET}
 ${FAST_NANO_AND_TMPFS_SNIPPET}
 # Migre à chaud /home vers le disque 9p (256 Go libres) sur les sessions OPFS existantes sans perte de fichiers
+# (n'utilise PAS mount --move qui échoue sous systemd shared mount propagation)
 if ! grep -q ' /home 9p ' /proc/mounts 2>/dev/null; then
   dmesg -n 1 2>/dev/null || true
   echo 1 > /sys/bus/pci/rescan 2>/dev/null || true
   modprobe virtio_pci 2>/dev/null || true
   modprobe 9pnet_virtio 2>/dev/null || true
   modprobe 9p 2>/dev/null || true
-  mkdir -p /run/mt-home-9p
-  if mount -t 9p -o trans=virtio,version=9p2000.L,cache=loose host9p /run/mt-home-9p 2>/dev/null; then
-    cp -a /home/. /run/mt-home-9p/ 2>/dev/null || true
-    mount --move /run/mt-home-9p /home 2>/dev/null || umount /run/mt-home-9p 2>/dev/null || true
+  mkdir -p /run/.mt-home-bak
+  cp -a /home/. /run/.mt-home-bak/ 2>/dev/null || true
+  if mount -t 9p -o trans=virtio,version=9p2000.L,cache=loose host9p /home 2>/dev/null; then
+    cp -a /run/.mt-home-bak/. /home/ 2>/dev/null || true
   fi
-  rmdir /run/mt-home-9p 2>/dev/null || true
+  rm -rf /run/.mt-home-bak
 fi
 USER_HOME=$(getent passwd "$MT_USER" | cut -d: -f6)
 [ -n "$USER_HOME" ] || USER_HOME="/home/$MT_USER"

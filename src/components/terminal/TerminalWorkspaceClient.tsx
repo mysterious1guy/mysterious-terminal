@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import {
   ArrowLeft,
   CheckCircle2,
-  Download,
+  FolderCheck,
   FolderOpen,
   Loader2,
   Maximize2,
@@ -17,7 +17,6 @@ import {
   Settings,
   ShieldCheck,
   Sun,
-  Upload,
   WifiOff,
   ZoomIn,
   ZoomOut,
@@ -28,13 +27,10 @@ import {
   opfsStorage,
 } from "@/lib/storage/opfs-storage";
 import {
-  createSessionExportBlob,
-  parseImportedSessionFile,
-  triggerBrowserDownload,
-} from "@/lib/storage/session-portability";
-import {
+  deleteWorkspaceSubdirOnPc,
   ensurePcFolderPermission,
   getLinkedPcFolder,
+  getWorkspaceSubdirHandle,
   isPcFolderSyncSupported,
   packPcFolderToTar,
   pickAndLinkPcFolder,
@@ -49,6 +45,7 @@ import {
   saveUserPreferences,
 } from "@/lib/vm/session-intent";
 import { FeedbackModal } from "@/components/feedback/FeedbackModal";
+import { StorageUpdateModal } from "@/components/storage/StorageUpdateModal";
 import { usePwa } from "@/components/pwa/PwaContext";
 import { broadcastVmPresenceContext } from "@/components/telemetry/LivePresenceTracker";
 import { useTheme } from "@/components/theme/ThemeContext";
@@ -109,9 +106,8 @@ export default function TerminalWorkspaceClient() {
   );
   const cleanBootStateRef = useRef<ArrayBuffer | null>(null);
   const didInitialAutoSaveRef = useRef(false);
+  const didInitialPcRestoreRef = useRef(false);
   const isReturningHomeRef = useRef(false);
-  const importInputRef = useRef<HTMLInputElement | null>(null);
-  const importHomeInputRef = useRef<HTMLInputElement | null>(null);
 
   const [credentials, setCredentials] = useState(initialIntent.credentials);
   const [status, setStatus] = useState<VMLifecycleStatus>("idle");
@@ -149,11 +145,11 @@ export default function TerminalWorkspaceClient() {
     const supported = isPcFolderSyncSupported();
     setPcSyncSupported(supported);
     if (supported) {
-      void getLinkedPcFolder().then((info) => {
+      void getLinkedPcFolder(credentials.username).then((info) => {
         if (info) setLinkedPcFolder(info);
       });
     }
-  }, []);
+  }, [credentials.username]);
 
   // Adaptation temps réel au viewport mobile & au clavier virtuel (iOS/Android visualViewport)
   useEffect(() => {
@@ -660,23 +656,28 @@ export default function TerminalWorkspaceClient() {
         });
         setLastSavedAt(meta.updatedAt);
 
-        // 3. Si un dossier réel du PC est déjà lié avec permission accordée, synchronise en silence sur sauvegarde manuelle
-        if (!silent && linkedPcFolder?.granted) {
-          const tarBuf = await controllerRef.current
-            .exportHomeArchive(credentials.username, false)
-            .catch(() => null);
-          if (tarBuf) {
-            await writeTarToPcFolder(tarBuf, linkedPcFolder.handle).catch(
-              () => undefined
-            );
+        // 3. Synchronisation 100% AUTOMATIQUE vers le sous-dossier dédié SimpleVM-<user> sur le PC (si autorisé)
+        if (linkedPcFolder?.granted) {
+          const subdir = await getWorkspaceSubdirHandle(
+            linkedPcFolder.parentHandle,
+            credentials.username,
+            true
+          );
+          if (subdir) {
+            const tarBuf = await controllerRef.current
+              .exportHomeArchive(credentials.username, false)
+              .catch(() => null);
+            if (tarBuf) {
+              await writeTarToPcFolder(tarBuf, subdir).catch(() => undefined);
+            }
           }
         }
 
         if (!silent) {
           flashFeedback(
             linkedPcFolder?.granted
-              ? `Session & /home sauvegardés (OPFS + dossier PC « ${linkedPcFolder.name} »)`
-              : "Session & fichiers /home sauvegardés dans OPFS"
+              ? `Sauvegardé automatiquement dans ${linkedPcFolder.workspaceFolderName}`
+              : "Session & fichiers sauvegardés automatiquement"
           );
         }
       } catch (err) {
@@ -684,7 +685,7 @@ export default function TerminalWorkspaceClient() {
           flashFeedback(
             err instanceof Error
               ? `Erreur sauvegarde : ${err.message}`
-              : "Échec de la sauvegarde OPFS"
+              : "Échec de la sauvegarde"
           );
         }
       } finally {
@@ -710,208 +711,104 @@ export default function TerminalWorkspaceClient() {
     });
   }, [handleSaveSession, registerBeforeReloadHook, status]);
 
-  // Export léger de /home/<user> au format .tar.gz (portable PC <-> téléphone)
-  const handleExportHomeFiles = useCallback(async () => {
-    if (!controllerRef.current || status !== "ready") return;
-    setIsSavingSession(true);
-    try {
-      const archive = await controllerRef.current.exportHomeArchive(
+  // Synchronise bidirectionnellement au premier rattachement / réactivation du dossier PC
+  const hydrateAndSyncPcFolder = useCallback(
+    async (info: LinkedPcFolderInfo) => {
+      if (!controllerRef.current || status !== "ready") return;
+      const subdir = await getWorkspaceSubdirHandle(
+        info.parentHandle,
         credentials.username,
         true
       );
-      if (!archive || archive.byteLength === 0) {
-        throw new Error("Impossible d'empaqueter le répertoire personnel.");
-      }
-      await opfsStorage.saveUserHomeArchive(archive, {
-        username: credentials.username,
-        hostname: credentials.hostname,
-      });
-      const dateStamp = new Date().toISOString().slice(0, 10);
-      const safeUser = credentials.username.replace(/[^a-zA-Z0-9_-]/g, "_");
-      const filename = `simple-vm-home-${safeUser}-${dateStamp}.tar.gz`;
-      triggerBrowserDownload(
-        new Blob([archive], { type: "application/gzip" }),
-        filename
-      );
-      flashFeedback(`Fichiers /home exportés (${filename})`);
-    } catch (err) {
-      flashFeedback(
-        err instanceof Error
-          ? `Erreur export /home : ${err.message}`
-          : "Impossible d'exporter /home"
-      );
-    } finally {
-      setIsSavingSession(false);
-    }
-  }, [credentials.hostname, credentials.username, flashFeedback, status]);
+      if (!subdir) return;
 
-  // Import à chaud d'une archive .tar.gz / .tar dans /home/<user> (sans redémarrer Debian)
-  const handleImportHomeFiles = useCallback(
-    async (file: File) => {
-      if (!controllerRef.current || status !== "ready") return;
-      setIsSavingSession(true);
-      try {
-        const buffer = await file.arrayBuffer();
-        const bytes = new Uint8Array(buffer);
-        const isGzip =
-          bytes.byteLength >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b;
-        const ok = await controllerRef.current.importHomeArchive(
-          credentials.username,
-          buffer,
-          isGzip
-        );
-        if (!ok) {
-          throw new Error("Archive invalide ou extraction échouée dans Debian.");
-        }
-        // Sauvegarde immédiatement le nouvel état /home dans OPFS
-        const freshArchive = await controllerRef.current
-          .exportHomeArchive(credentials.username, true)
-          .catch(() => null);
-        if (freshArchive) {
-          await opfsStorage.saveUserHomeArchive(freshArchive, {
-            username: credentials.username,
-            hostname: credentials.hostname,
-          });
-        }
+      // 1. Si le dossier PC contient déjà des fichiers d'une session précédente, les importe automatiquement
+      const packed = await packPcFolderToTar(subdir).catch(() => null);
+      if (packed && packed.filesPacked > 0) {
+        await controllerRef.current
+          .importHomeArchive(credentials.username, packed.tarBuffer, false)
+          .catch(() => undefined);
         triggerFilesRefresh();
-        flashFeedback(`Fichiers importés dans /home/${credentials.username}`);
-      } catch (err) {
-        flashFeedback(
-          err instanceof Error
-            ? `Erreur import /home : ${err.message}`
-            : "Impossible d'importer l'archive /home"
-        );
-      } finally {
-        setIsSavingSession(false);
+      }
+
+      // 2. Écrit ensuite l'état complet de /home dans le dossier PC pour garantir la cohérence
+      const tarBuf = await controllerRef.current
+        .exportHomeArchive(credentials.username, false)
+        .catch(() => null);
+      if (tarBuf) {
+        await writeTarToPcFolder(tarBuf, subdir).catch(() => undefined);
       }
     },
-    [
-      credentials.hostname,
-      credentials.username,
-      flashFeedback,
-      status,
-      triggerFilesRefresh,
-    ]
+    [credentials.username, status, triggerFilesRefresh]
   );
 
-  // Liaison & synchronisation bidirectionnelle avec un vrai dossier local du PC
+  // Rechargement automatique depuis le dossier PC au démarrage si la permission est déjà active
+  useEffect(() => {
+    if (status !== "ready") {
+      didInitialPcRestoreRef.current = false;
+      return;
+    }
+    if (
+      !didInitialPcRestoreRef.current &&
+      linkedPcFolder?.granted &&
+      !bootMediaRef.current?.isSavedUserSession
+    ) {
+      didInitialPcRestoreRef.current = true;
+      void hydrateAndSyncPcFolder(linkedPcFolder);
+    }
+  }, [hydrateAndSyncPcFolder, linkedPcFolder, status]);
+
+  // Liaison automatique d'un dossier réel du PC (crée SimpleVM-<user> et synchronise aussitôt)
   const handleLinkPcFolder = useCallback(async () => {
     setPcSyncBusy(true);
     setPcSyncFeedback(null);
     try {
-      const info = await pickAndLinkPcFolder();
+      const info = await pickAndLinkPcFolder(credentials.username);
       if (!info) return;
       setLinkedPcFolder(info);
-      setPcSyncFeedback(`Dossier « ${info.name} » lié avec succès.`);
-      flashFeedback(`Dossier PC « ${info.name} » lié`);
+      await hydrateAndSyncPcFolder(info);
+      const msg = `Synchro automatique active dans ${info.parentName}/${info.workspaceFolderName}`;
+      setPcSyncFeedback(msg);
+      flashFeedback(msg);
     } catch (err) {
       setPcSyncFeedback(
-        err instanceof Error ? err.message : "Impossible de lier ce dossier."
+        err instanceof Error ? err.message : "Impossible d'autoriser ce dossier."
       );
     } finally {
       setPcSyncBusy(false);
     }
-  }, [flashFeedback]);
+  }, [credentials.username, flashFeedback, hydrateAndSyncPcFolder]);
 
-  const handleSyncToPcFolder = useCallback(async () => {
-    if (!controllerRef.current || status !== "ready" || !linkedPcFolder) return;
+  // Réactive en 1 clic la permission du dossier PC après redémarrage du navigateur
+  const handleReactivatePcFolder = useCallback(async () => {
+    if (!linkedPcFolder) return;
     setPcSyncBusy(true);
     setPcSyncFeedback(null);
     try {
       const granted = await ensurePcFolderPermission(
-        linkedPcFolder.handle,
+        linkedPcFolder.parentHandle,
         "readwrite",
         true
       );
       if (!granted) {
-        setPcSyncFeedback("Autorisation d'écriture refusée par le navigateur.");
+        setPcSyncFeedback("Autorisation refusée par le navigateur.");
         return;
       }
-      setLinkedPcFolder((prev) => (prev ? { ...prev, granted: true } : null));
-      const tarBuf = await controllerRef.current.exportHomeArchive(
-        credentials.username,
-        false
-      );
-      if (!tarBuf) {
-        throw new Error("Impossible de lire /home depuis Debian.");
-      }
-      const res = await writeTarToPcFolder(tarBuf, linkedPcFolder.handle);
-      const msg = `${res.filesWritten} fichier(s) copié(s) vers « ${linkedPcFolder.name} »`;
+      const activeInfo: LinkedPcFolderInfo = { ...linkedPcFolder, granted: true };
+      setLinkedPcFolder(activeInfo);
+      await hydrateAndSyncPcFolder(activeInfo);
+      const msg = `Dossier PC ${activeInfo.workspaceFolderName} reconnecté (synchro auto active)`;
       setPcSyncFeedback(msg);
       flashFeedback(msg);
-    } catch (err) {
-      setPcSyncFeedback(
-        err instanceof Error
-          ? `Erreur synchro PC : ${err.message}`
-          : "Échec de la synchronisation vers le PC."
-      );
     } finally {
       setPcSyncBusy(false);
     }
-  }, [credentials.username, flashFeedback, linkedPcFolder, status]);
-
-  const handleImportFromPcFolder = useCallback(async () => {
-    if (!controllerRef.current || status !== "ready" || !linkedPcFolder) return;
-    setPcSyncBusy(true);
-    setPcSyncFeedback(null);
-    try {
-      const granted = await ensurePcFolderPermission(
-        linkedPcFolder.handle,
-        "read",
-        true
-      );
-      if (!granted) {
-        setPcSyncFeedback("Autorisation de lecture refusée par le navigateur.");
-        return;
-      }
-      const packed = await packPcFolderToTar(linkedPcFolder.handle);
-      if (packed.filesPacked === 0) {
-        setPcSyncFeedback(`Le dossier « ${linkedPcFolder.name} » est vide.`);
-        return;
-      }
-      const ok = await controllerRef.current.importHomeArchive(
-        credentials.username,
-        packed.tarBuffer,
-        false
-      );
-      if (!ok) {
-        throw new Error("Échec de l'importation dans /home Debian.");
-      }
-      const freshArchive = await controllerRef.current
-        .exportHomeArchive(credentials.username, true)
-        .catch(() => null);
-      if (freshArchive) {
-        await opfsStorage.saveUserHomeArchive(freshArchive, {
-          username: credentials.username,
-          hostname: credentials.hostname,
-        });
-      }
-      triggerFilesRefresh();
-      const msg = `${packed.filesPacked} fichier(s) importé(s) depuis « ${linkedPcFolder.name} »`;
-      setPcSyncFeedback(msg);
-      flashFeedback(msg);
-    } catch (err) {
-      setPcSyncFeedback(
-        err instanceof Error
-          ? `Erreur import PC : ${err.message}`
-          : "Échec de l'import depuis le PC."
-      );
-    } finally {
-      setPcSyncBusy(false);
-    }
-  }, [
-    credentials.hostname,
-    credentials.username,
-    flashFeedback,
-    linkedPcFolder,
-    status,
-    triggerFilesRefresh,
-  ]);
+  }, [flashFeedback, hydrateAndSyncPcFolder, linkedPcFolder]);
 
   const handleUnlinkPcFolder = useCallback(async () => {
     await unlinkPcFolder();
     setLinkedPcFolder(null);
-    setPcSyncFeedback("Dossier PC délié.");
+    setPcSyncFeedback("Dossier PC délié (sauvegarde automatique navigateur conservée).");
     flashFeedback("Dossier PC délié");
   }, [flashFeedback]);
 
@@ -952,85 +849,6 @@ export default function TerminalWorkspaceClient() {
       router.push("/");
     }
   }, [handleSaveSession, router, status]);
-
-  const handleExportSession = useCallback(async () => {
-    if (!controllerRef.current || status !== "ready") return;
-    setIsSavingSession(true);
-    try {
-      const stateBuffer = await controllerRef.current.saveState();
-      const { blob, filename } = await createSessionExportBlob(stateBuffer, {
-        username: credentials.username,
-        hostname: credentials.hostname,
-      });
-      triggerBrowserDownload(blob, filename);
-      flashFeedback(`Session exportée (${filename})`);
-    } catch (err) {
-      flashFeedback(
-        err instanceof Error
-          ? `Erreur export : ${err.message}`
-          : "Impossible d'exporter la session"
-      );
-    } finally {
-      setIsSavingSession(false);
-    }
-  }, [credentials.hostname, credentials.username, flashFeedback, status]);
-
-  const handleImportSessionFile = useCallback(
-    async (file: File) => {
-      try {
-        setIsSavingSession(true);
-        const parsed = await parseImportedSessionFile(file, {
-          username: credentials.username,
-          hostname: credentials.hostname,
-        });
-        await opfsStorage.saveUserSession(parsed.stateBuffer, {
-          username: parsed.metadata.username,
-          hostname: parsed.metadata.hostname,
-          imageSha256: runtimeConfig.debianImageSha256,
-        });
-        setLastSavedAt(parsed.metadata.updatedAt);
-
-        const nextCreds = {
-          ...credentials,
-          username: parsed.metadata.username,
-          hostname: parsed.metadata.hostname,
-        };
-        setCredentials(nextCreds);
-
-        if (controllerRef.current && status === "ready") {
-          await controllerRef.current.restoreState(parsed.stateBuffer);
-          flashFeedback("Session importée et restaurée à chaud");
-        } else if (
-          bootMediaRef.current?.hdaFile ||
-          bootMediaRef.current?.hdaBuffer ||
-          bootMediaRef.current?.hdaUrl
-        ) {
-          await startVM(
-            {
-              ...bootMediaRef.current,
-              stateBuffer: parsed.stateBuffer,
-              isSavedUserSession: true,
-            },
-            nextCreds
-          );
-          flashFeedback("Session importée et démarrée");
-        } else {
-          flashFeedback(
-            "Session enregistrée dans OPFS (chargez l'image disque Debian pour la démarrer)"
-          );
-        }
-      } catch (err) {
-        flashFeedback(
-          err instanceof Error
-            ? `Import impossible : ${err.message}`
-            : "Fichier de session invalide"
-        );
-      } finally {
-        setIsSavingSession(false);
-      }
-    },
-    [credentials, flashFeedback, startVM, status]
-  );
 
   // Mises à jour à chaud depuis le panneau Paramètres (sans fermer le terminal)
   const handleHotUpdateUsername = useCallback(
@@ -1140,41 +958,59 @@ export default function TerminalWorkspaceClient() {
     [credentials, flashFeedback, startVM]
   );
 
-  const handleResetMachine = useCallback(async () => {
-    await Promise.all([
-      opfsStorage.clearSavedSession(),
-      opfsStorage.clearUserHomeArchive(),
-    ]);
-    setLastSavedAt(null);
-    flashFeedback("Session réinitialisée — redémarrage propre de Debian");
+  const handleResetMachine = useCallback(
+    async (options: { deletePcFolder: boolean }) => {
+      if (options.deletePcFolder) {
+        await deleteWorkspaceSubdirOnPc(credentials.username);
+      }
+      await Promise.all([
+        opfsStorage.clearSavedSession(),
+        opfsStorage.clearUserHomeArchive(),
+      ]);
+      setLastSavedAt(null);
+      flashFeedback("Session réinitialisée — redémarrage propre de Debian");
 
-    const effectiveImageUrl =
-      initialIntent.customImageUrl || runtimeConfig.debianImageUrl;
-    const effectiveStateUrl =
-      initialIntent.customStateUrl || runtimeConfig.debianStateUrl;
+      const effectiveImageUrl =
+        initialIntent.customImageUrl || runtimeConfig.debianImageUrl;
+      const effectiveStateUrl =
+        initialIntent.customStateUrl || runtimeConfig.debianStateUrl;
 
-    await hydrateFromOpfsAndBoot({
-      imageUrl: effectiveImageUrl,
-      stateUrl: effectiveStateUrl,
-      resumeSavedSession: false,
-      restoreHomeArchive: false,
-    });
-  }, [flashFeedback, hydrateFromOpfsAndBoot, initialIntent, runtimeConfig]);
+      await hydrateFromOpfsAndBoot({
+        imageUrl: effectiveImageUrl,
+        stateUrl: effectiveStateUrl,
+        resumeSavedSession: false,
+        restoreHomeArchive: false,
+      });
+    },
+    [
+      credentials.username,
+      flashFeedback,
+      hydrateFromOpfsAndBoot,
+      initialIntent,
+      runtimeConfig,
+    ]
+  );
 
-  const handlePurgeAllCache = useCallback(async () => {
-    if (controllerRef.current) {
-      await controllerRef.current.destroy();
-      controllerRef.current = null;
-    }
-    await opfsStorage.clearAllCachedAssets();
-    await refreshOfflineReadiness();
-    bootMediaRef.current = null;
-    setLastSavedAt(null);
-    setStatus("needs-image");
-    setStatusDetail("Cache OPFS vidé. Rechargez ou téléchargez l'image Debian.");
-    setSettingsOpen(false);
-    flashFeedback("Cache OPFS entièrement vidé");
-  }, [flashFeedback, refreshOfflineReadiness]);
+  const handlePurgeAllCache = useCallback(
+    async (options: { deletePcFolder: boolean }) => {
+      if (options.deletePcFolder) {
+        await deleteWorkspaceSubdirOnPc(credentials.username);
+      }
+      if (controllerRef.current) {
+        await controllerRef.current.destroy();
+        controllerRef.current = null;
+      }
+      await opfsStorage.clearAllCachedAssets();
+      await refreshOfflineReadiness();
+      bootMediaRef.current = null;
+      setLastSavedAt(null);
+      setStatus("needs-image");
+      setStatusDetail("Stockage local vidé. Rechargez ou téléchargez l'image Debian.");
+      setSettingsOpen(false);
+      flashFeedback("Stockage local entièrement vidé");
+    },
+    [credentials.username, flashFeedback, refreshOfflineReadiness]
+  );
 
   // Nettoyage propre de l'instance WASM lors du démontage de la page
   useEffect(() => {
@@ -1341,32 +1177,6 @@ export default function TerminalWorkspaceClient() {
       className="h-[100dvh] w-screen flex flex-col overflow-hidden bg-[var(--bg-primary)] text-[var(--text-primary)]"
       style={viewportHeight ? { height: `${viewportHeight}px` } : undefined}
     >
-      {/* Input caché pour l'import de session (.mt-session / .state) */}
-      <input
-        ref={importInputRef}
-        type="file"
-        accept=".mt-session,.state,.bin"
-        className="hidden"
-        onChange={(e) => {
-          const file = e.target.files?.[0];
-          e.target.value = "";
-          if (file) void handleImportSessionFile(file);
-        }}
-      />
-
-      {/* Input caché pour l'import léger de fichiers /home (.tar.gz / .tgz / .tar) */}
-      <input
-        ref={importHomeInputRef}
-        type="file"
-        accept=".tar.gz,.tgz,.tar,application/gzip,application/x-tar"
-        className="hidden"
-        onChange={(e) => {
-          const file = e.target.files?.[0];
-          e.target.value = "";
-          if (file) void handleImportHomeFiles(file);
-        }}
-      />
-
       {/* Barre supérieure compacte du terminal */}
       <header className="h-12 shrink-0 px-3 sm:px-4 border-b border-[var(--border-subtle)] bg-[var(--bg-secondary)] flex items-center justify-between gap-2">
         <div className="flex items-center gap-2.5 min-w-0">
@@ -1408,13 +1218,29 @@ export default function TerminalWorkspaceClient() {
             </button>
           )}
 
-          {/* Sauvegarder dans OPFS */}
+          {/* Réactivation 1-clic du dossier PC après redémarrage navigateur (Chrome/Edge) */}
+          {status === "ready" && linkedPcFolder && !linkedPcFolder.granted && (
+            <button
+              type="button"
+              onClick={() => void handleReactivatePcFolder()}
+              disabled={pcSyncBusy}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer"
+              title={`Reconnecter l'enregistrement automatique dans ${linkedPcFolder.workspaceFolderName}`}
+            >
+              <FolderCheck className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">
+                Réactiver {linkedPcFolder.workspaceFolderName}
+              </span>
+            </button>
+          )}
+
+          {/* Sauvegarder maintenant (en plus de l'auto-save 60s) */}
           <button
             type="button"
             onClick={() => void handleSaveSession(false)}
             disabled={status !== "ready" || isSavingSession}
             className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--border-strong)] disabled:opacity-40 px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer"
-            title="Enregistrer l'état mémoire Debian dans OPFS"
+            title="Sauvegarder immédiatement vos fichiers et votre session"
           >
             {isSavingSession ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -1422,27 +1248,6 @@ export default function TerminalWorkspaceClient() {
               <Save className="w-3.5 h-3.5" />
             )}
             <span className="hidden lg:inline">Sauvegarder</span>
-          </button>
-
-          {/* Exporter / Importer rapides */}
-          <button
-            type="button"
-            onClick={() => void handleExportSession()}
-            disabled={status !== "ready" || isSavingSession}
-            className="hidden sm:inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--border-strong)] disabled:opacity-40 px-2 py-1.5 text-xs font-medium transition-colors cursor-pointer"
-            title="Exporter la session (.mt-session)"
-          >
-            <Download className="w-3.5 h-3.5" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => importInputRef.current?.click()}
-            disabled={isSavingSession}
-            className="hidden sm:inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--border-strong)] disabled:opacity-40 px-2 py-1.5 text-xs font-medium transition-colors cursor-pointer"
-            title="Importer une session (.mt-session ou .state)"
-          >
-            <Upload className="w-3.5 h-3.5" />
           </button>
 
           <button
@@ -1955,20 +1760,31 @@ export default function TerminalWorkspaceClient() {
         onHotUpdatePasswords={handleHotUpdatePasswords}
         onSaveRelayConfig={handleSaveRelayConfig}
         onSaveSession={() => handleSaveSession(false)}
-        onExportSession={handleExportSession}
-        onTriggerImportSession={() => importInputRef.current?.click()}
-        onExportHomeFiles={handleExportHomeFiles}
-        onTriggerImportHomeFiles={() => importHomeInputRef.current?.click()}
         pcSyncSupported={pcSyncSupported}
-        linkedPcFolderName={linkedPcFolder?.name ?? null}
+        linkedPcFolderLabel={
+          linkedPcFolder
+            ? `${linkedPcFolder.parentName}/${linkedPcFolder.workspaceFolderName}`
+            : null
+        }
+        linkedPcWorkspaceName={linkedPcFolder?.workspaceFolderName ?? null}
+        linkedPcFolderGranted={Boolean(linkedPcFolder?.granted)}
         pcSyncBusy={pcSyncBusy}
         pcSyncFeedback={pcSyncFeedback}
         onLinkPcFolder={handleLinkPcFolder}
-        onSyncToPcFolder={handleSyncToPcFolder}
-        onImportFromPcFolder={handleImportFromPcFolder}
+        onReactivatePcFolder={handleReactivatePcFolder}
         onUnlinkPcFolder={handleUnlinkPcFolder}
         onResetMachine={handleResetMachine}
         onPurgeAllCache={handlePurgeAllCache}
+      />
+
+      {/* Annonce unique de mise à jour du stockage durable + proposition 1-clic dossier PC */}
+      <StorageUpdateModal
+        username={credentials.username}
+        alreadyLinkedFolder={linkedPcFolder}
+        onLinkedFolder={(info) => {
+          setLinkedPcFolder(info);
+          void hydrateAndSyncPcFolder(info);
+        }}
       />
 
       {/* Modale d'envoi d'avis / signalement de bug vers le tableau de bord Admin */}

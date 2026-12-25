@@ -30,9 +30,15 @@ type PermissionCapableHandle = FileSystemDirectoryHandle & {
 };
 
 export interface LinkedPcFolderInfo {
-  name: string;
-  handle: FileSystemDirectoryHandle;
+  parentName: string;
+  workspaceFolderName: string;
+  parentHandle: FileSystemDirectoryHandle;
   granted: boolean;
+}
+
+export function getWorkspaceFolderName(username: string): string {
+  const safe = username.trim().replace(/[^a-zA-Z0-9_-]/g, "_") || "etudiant";
+  return `SimpleVM-${safe}`;
 }
 
 export function isPcFolderSyncSupported(): boolean {
@@ -121,36 +127,97 @@ export async function ensurePcFolderPermission(
   return false;
 }
 
-export async function getLinkedPcFolder(): Promise<LinkedPcFolderInfo | null> {
+export async function getLinkedPcFolder(
+  username = "etudiant"
+): Promise<LinkedPcFolderInfo | null> {
   if (!isPcFolderSyncSupported()) return null;
-  const handle = await loadDirHandle();
-  if (!handle) return null;
-  const granted = await ensurePcFolderPermission(handle, "readwrite", false);
-  return { name: handle.name, handle, granted };
+  const parentHandle = await loadDirHandle();
+  if (!parentHandle) return null;
+  const granted = await ensurePcFolderPermission(parentHandle, "readwrite", false);
+  return {
+    parentName: parentHandle.name,
+    workspaceFolderName: getWorkspaceFolderName(username),
+    parentHandle,
+    granted,
+  };
 }
 
-export async function pickAndLinkPcFolder(): Promise<LinkedPcFolderInfo | null> {
+export async function pickAndLinkPcFolder(
+  username = "etudiant"
+): Promise<LinkedPcFolderInfo | null> {
   if (!isPcFolderSyncSupported()) {
     throw new Error(
-      "Votre navigateur ne supporte pas la liaison de dossier local (utilisez Chrome, Edge ou Brave sur PC)."
+      "Ce navigateur bloque l'accès direct aux dossiers du PC (utilisez Chrome ou Edge sur PC, ou activez #file-system-access-api dans Brave)."
     );
   }
   const picker = (window as DirectoryPickerWindow).showDirectoryPicker!;
   try {
-    const handle = await picker({
+    const parentHandle = await picker({
       id: "simple-vm-home",
       mode: "readwrite",
       startIn: "documents",
     });
-    const granted = await ensurePcFolderPermission(handle, "readwrite", true);
+    const granted = await ensurePcFolderPermission(parentHandle, "readwrite", true);
     if (!granted) return null;
-    await saveDirHandle(handle);
-    return { name: handle.name, handle, granted: true };
+    const workspaceFolderName = getWorkspaceFolderName(username);
+    // Crée immédiatement le sous-dossier dédié SimpleVM-<username> dans le dossier choisi
+    await parentHandle.getDirectoryHandle(workspaceFolderName, { create: true });
+    await saveDirHandle(parentHandle);
+    return {
+      parentName: parentHandle.name,
+      workspaceFolderName,
+      parentHandle,
+      granted: true,
+    };
   } catch (err) {
     if (err instanceof DOMException && err.name === "AbortError") {
       return null;
     }
     throw err;
+  }
+}
+
+/**
+ * Retourne le handle du sous-dossier dédié `SimpleVM-<username>` à l'intérieur
+ * du dossier parent autorisé par l'utilisateur.
+ */
+export async function getWorkspaceSubdirHandle(
+  parentHandle: FileSystemDirectoryHandle,
+  username: string,
+  create = true
+): Promise<FileSystemDirectoryHandle | null> {
+  try {
+    return await parentHandle.getDirectoryHandle(
+      getWorkspaceFolderName(username),
+      { create }
+    );
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Supprime proprement UNIQUEMENT le sous-dossier de travail dédié `SimpleVM-<username>`
+ * sur le PC (sans jamais toucher aux autres fichiers du dossier parent).
+ */
+export async function deleteWorkspaceSubdirOnPc(
+  username: string
+): Promise<boolean> {
+  const linked = await getLinkedPcFolder(username);
+  if (!linked) return false;
+  const granted = await ensurePcFolderPermission(
+    linked.parentHandle,
+    "readwrite",
+    true
+  );
+  if (!granted) return false;
+  try {
+    await linked.parentHandle.removeEntry(linked.workspaceFolderName, {
+      recursive: true,
+    });
+    return true;
+  } catch {
+    return false;
   }
 }
 
