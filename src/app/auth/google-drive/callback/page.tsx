@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { CheckCircle2, Cloud, Loader2, XCircle } from "lucide-react";
+import { CheckCircle2, Loader2, XCircle } from "lucide-react";
+import { GoogleDriveIcon } from "@/components/storage/GoogleDriveIcon";
 import {
   clearPendingPkce,
   exchangeGoogleDriveCode,
@@ -115,7 +116,7 @@ export default function GoogleDriveCallbackPage() {
         </div>
         <div className="space-y-1">
           <h1 className="text-base font-extrabold flex items-center justify-center gap-1.5">
-            <Cloud className="w-4 h-4 text-[var(--accent-primary)]" />
+            <GoogleDriveIcon className="w-4 h-4 shrink-0" />
             Google Drive · SIMPLE VM
           </h1>
           <p className="text-xs text-[var(--text-muted)] leading-relaxed">

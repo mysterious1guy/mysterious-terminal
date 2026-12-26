@@ -1,7 +1,8 @@
 "use client";
 
 import { useState } from "react";
-import { Check, Cloud, Copy } from "lucide-react";
+import { Check, Copy } from "lucide-react";
+import { GoogleDriveIcon } from "@/components/storage/GoogleDriveIcon";
 import type { PcFolderBlockInfo } from "@/lib/storage/pc-folder-sync";
 
 interface PcFolderBrowserTipProps {
@@ -77,7 +78,9 @@ export function PcFolderBrowserTip({
             onClick={onUseDrive}
             className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 hover:bg-sky-500 text-white px-2.5 py-1.5 text-[11px] font-bold transition-colors cursor-pointer"
           >
-            <Cloud className="w-3.5 h-3.5 shrink-0" />
+            <span className="inline-flex items-center justify-center rounded bg-white p-0.5 shrink-0">
+              <GoogleDriveIcon className="w-3.5 h-3.5" />
+            </span>
             Utiliser Google Drive à la place
           </button>
         )}

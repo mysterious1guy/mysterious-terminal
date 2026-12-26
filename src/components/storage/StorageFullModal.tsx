@@ -3,7 +3,6 @@
 import { useEffect, useState } from "react";
 import {
   AlertTriangle,
-  Cloud,
   ExternalLink,
   FolderPlus,
   HardDrive,
@@ -16,6 +15,7 @@ import {
   type PcFolderBlockInfo,
 } from "@/lib/storage/pc-folder-sync";
 import { PcFolderBrowserTip } from "@/components/storage/PcFolderBrowserTip";
+import { GoogleDriveIcon } from "@/components/storage/GoogleDriveIcon";
 import type { StorageAlertState } from "@/types/vm";
 
 interface StorageFullModalProps {
@@ -107,7 +107,9 @@ export function StorageFullModal({
               {driveBusy ? (
                 <Loader2 className="w-4 h-4 animate-spin" />
               ) : (
-                <Cloud className="w-4 h-4" />
+                <span className="inline-flex items-center justify-center rounded bg-white p-0.5 shrink-0">
+                  <GoogleDriveIcon className="w-3.5 h-3.5" />
+                </span>
               )}
               {driveEmail
                 ? `Continuer sur mon Google Drive (${driveEmail})`

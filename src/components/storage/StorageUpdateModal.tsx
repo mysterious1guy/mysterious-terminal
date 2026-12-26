@@ -3,7 +3,6 @@
 import { useEffect, useState } from "react";
 import {
   CheckCircle2,
-  Cloud,
   FolderCheck,
   FolderPlus,
   HardDrive,
@@ -24,6 +23,7 @@ import {
   type PcFolderBlockInfo,
 } from "@/lib/storage/pc-folder-sync";
 import { PcFolderBrowserTip } from "@/components/storage/PcFolderBrowserTip";
+import { GoogleDriveIcon } from "@/components/storage/GoogleDriveIcon";
 import {
   loadStoredStorageChoice,
   saveStoredStorageChoice,
@@ -195,7 +195,7 @@ export function StorageUpdateModal({
               >
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-bold text-[var(--text-primary)] flex items-center gap-1.5">
-                    <Cloud className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+                    <GoogleDriveIcon className="w-4 h-4 shrink-0" />
                     Mon Google Drive personnel
                   </span>
                   <span
@@ -226,7 +226,9 @@ export function StorageUpdateModal({
                   {busyMode === "drive" ? (
                     <Loader2 className="w-4 h-4 animate-spin" />
                   ) : (
-                    <Cloud className="w-4 h-4" />
+                    <span className="inline-flex items-center justify-center rounded bg-white p-0.5 shrink-0">
+                      <GoogleDriveIcon className="w-3.5 h-3.5" />
+                    </span>
                   )}
                   {driveConfigured
                     ? "Connecter mon Google Drive"

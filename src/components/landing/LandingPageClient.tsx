@@ -7,7 +7,6 @@ import {
   ArrowRight,
   Check,
   CheckCircle2,
-  Cloud,
   Cpu,
   Download,
   ExternalLink,
@@ -75,6 +74,7 @@ import {
   subscribeAppSync,
 } from "@/lib/storage/tab-sync";
 import { PcFolderBrowserTip } from "@/components/storage/PcFolderBrowserTip";
+import { GoogleDriveIcon } from "@/components/storage/GoogleDriveIcon";
 import type {
   SavedSessionMetadata,
   StoragePreferenceMode,
@@ -929,7 +929,7 @@ export function LandingPageClient() {
                         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[var(--text-secondary)]">
                           <span className="inline-flex items-center gap-1 font-medium">
                             {storageInfo.icon === "drive" ? (
-                              <Cloud className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+                              <GoogleDriveIcon className="w-3.5 h-3.5 shrink-0" />
                             ) : storageInfo.icon === "pc" ? (
                               <FolderCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
                             ) : (
@@ -1057,7 +1057,7 @@ export function LandingPageClient() {
                         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[var(--text-secondary)]">
                           <span className="inline-flex items-center gap-1 font-medium">
                             {storageInfo.icon === "drive" ? (
-                              <Cloud className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+                              <GoogleDriveIcon className="w-3.5 h-3.5 shrink-0" />
                             ) : storageInfo.icon === "pc" ? (
                               <FolderCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
                             ) : (
@@ -1327,7 +1327,7 @@ export function LandingPageClient() {
                         {storagePickerBusy === "google-drive" ? (
                           <Loader2 className="w-3.5 h-3.5 text-sky-500 animate-spin shrink-0" />
                         ) : (
-                          <Cloud className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+                          <GoogleDriveIcon className="w-3.5 h-3.5 shrink-0" />
                         )}
                         <span className="truncate">Google Drive</span>
                       </span>
@@ -1459,7 +1459,7 @@ export function LandingPageClient() {
                 driveState &&
                 !driveState.needsReconnect && (
                   <p className="flex items-center gap-1.5 text-[11px] font-medium text-sky-500 bg-sky-500/10 border border-sky-500/30 rounded-lg px-3 py-2">
-                    <Cloud className="w-3.5 h-3.5 shrink-0" />
+                    <GoogleDriveIcon className="w-3.5 h-3.5 shrink-0" />
                     Google Drive actif ({driveState.email || "compte vérifié"}) —
                     sauvegarde et restauration automatiques sur votre Drive.
                   </p>

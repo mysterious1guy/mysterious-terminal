@@ -4,7 +4,6 @@ import { useEffect, useState } from "react";
 import {
   AlertTriangle,
   CheckCircle2,
-  Cloud,
   CloudOff,
   FolderCheck,
   FolderPlus,
@@ -35,6 +34,7 @@ import {
 import { useTheme } from "@/components/theme/ThemeContext";
 import { ConfirmDeleteSessionModal } from "@/components/storage/ConfirmDeleteSessionModal";
 import { PcFolderBrowserTip } from "@/components/storage/PcFolderBrowserTip";
+import { GoogleDriveIcon } from "@/components/storage/GoogleDriveIcon";
 import {
   detectPcFolderBlockInfo,
   type PcFolderBlockInfo,
@@ -692,7 +692,7 @@ export function SettingsDrawer({
               <div className="pt-2.5 border-t border-emerald-500/20 space-y-2">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-bold text-[var(--text-primary)] flex items-center gap-1.5">
-                    <Cloud className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+                    <GoogleDriveIcon className="w-4 h-4 shrink-0" />
                     Google Drive (PC &amp; Mobile)
                   </span>
                   {activeStorageMode === "google-drive" &&
@@ -774,7 +774,9 @@ export function SettingsDrawer({
                         disabled={driveBusy}
                         className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white px-3 py-2 text-xs font-bold transition-colors cursor-pointer"
                       >
-                        <Cloud className="w-3.5 h-3.5" />
+                        <span className="inline-flex items-center justify-center rounded bg-white p-0.5 shrink-0">
+                          <GoogleDriveIcon className="w-3.5 h-3.5" />
+                        </span>
                         Activer Google Drive pour cette session
                       </button>
                     )}
@@ -797,7 +799,9 @@ export function SettingsDrawer({
                     {driveBusy ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
                     ) : (
-                      <Cloud className="w-3.5 h-3.5" />
+                      <span className="inline-flex items-center justify-center rounded bg-white p-0.5 shrink-0">
+                        <GoogleDriveIcon className="w-3.5 h-3.5" />
+                      </span>
                     )}
                     {driveNeedsReconnect && driveEmail
                       ? `Reconnecter Google Drive (${driveEmail})`
