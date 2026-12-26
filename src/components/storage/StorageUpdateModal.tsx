@@ -16,11 +16,14 @@ import {
   type GoogleDriveConnectionState,
 } from "@/lib/storage/google-drive-sync";
 import {
+  detectPcFolderBlockInfo,
   getWorkspaceFolderName,
   isPcFolderSyncSupported,
   pickAndLinkPcFolder,
   type LinkedPcFolderInfo,
+  type PcFolderBlockInfo,
 } from "@/lib/storage/pc-folder-sync";
+import { PcFolderBrowserTip } from "@/components/storage/PcFolderBrowserTip";
 import {
   loadStoredStorageChoice,
   saveStoredStorageChoice,
@@ -45,6 +48,7 @@ export function StorageUpdateModal({
 }: StorageUpdateModalProps) {
   const [open, setOpen] = useState(false);
   const [pcSupported, setPcSupported] = useState(false);
+  const [pcBlockInfo, setPcBlockInfo] = useState<PcFolderBlockInfo | null>(null);
   const [driveConfigured, setDriveConfigured] = useState(false);
   const [busyMode, setBusyMode] = useState<null | "pc" | "drive">(null);
   const [error, setError] = useState<string | null>(null);
@@ -52,7 +56,11 @@ export function StorageUpdateModal({
 
   useEffect(() => {
     if (typeof window === "undefined") return;
-    setPcSupported(isPcFolderSyncSupported());
+    const pcOk = isPcFolderSyncSupported();
+    setPcSupported(pcOk);
+    if (!pcOk) {
+      void detectPcFolderBlockInfo().then((info) => setPcBlockInfo(info));
+    }
     setDriveConfigured(isGoogleDriveConfigured());
     try {
       const choice = loadStoredStorageChoice();
@@ -195,7 +203,11 @@ export function StorageUpdateModal({
                         : "bg-amber-500/15 text-amber-500"
                     }`}
                   >
-                    {driveConfigured ? "PC & Mobile" : "Clé OAuth requise"}
+                    {driveConfigured
+                      ? !pcSupported
+                        ? "Recommandé · PC & Mobile"
+                        : "PC & Mobile"
+                      : "Clé OAuth requise"}
                   </span>
                 </div>
                 <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
@@ -237,49 +249,46 @@ export function StorageUpdateModal({
                     className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
                       pcSupported
                         ? "bg-emerald-500/15 text-emerald-500"
-                        : "bg-neutral-500/15 text-[var(--text-muted)]"
+                        : "bg-amber-500/15 text-amber-500"
                     }`}
                   >
-                    {pcSupported ? "Recommandé PC" : "Chrome / Edge PC"}
+                    {pcSupported
+                      ? "Recommandé PC"
+                      : pcBlockInfo?.badge || "Chrome / Edge PC"}
                   </span>
                 </div>
-                <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
-                  {pcSupported ? (
-                    <>
+                {pcSupported ? (
+                  <>
+                    <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
                       Crée automatiquement le répertoire{" "}
                       <code className="font-terminal font-semibold text-[var(--text-primary)]">
                         {folderPreview}
                       </code>{" "}
-                      sur votre disque dur : enregistrement direct et conservation
-                      même si le navigateur est vidé.
-                    </>
-                  ) : (
-                    <>
-                      Bloqué par ce navigateur (Brave le désactive par défaut,
-                      ainsi que Firefox/Safari/mobile). Utilisez Chrome/Edge ou
-                      activez{" "}
-                      <code className="font-terminal">
-                        brave://flags/#file-system-access-api
-                      </code>
-                      .
-                    </>
-                  )}
-                </p>
-                <button
-                  type="button"
-                  disabled={busyMode !== null || !pcSupported}
-                  onClick={() => void handleAcceptPcFolder()}
-                  className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 text-white px-4 py-2.5 text-xs font-bold shadow-sm transition-colors cursor-pointer disabled:cursor-not-allowed"
-                >
-                  {busyMode === "pc" ? (
-                    <Loader2 className="w-4 h-4 animate-spin" />
-                  ) : (
-                    <FolderPlus className="w-4 h-4" />
-                  )}
-                  {pcSupported
-                    ? "Choisir un dossier sur mon ordinateur"
-                    : "Indisponible dans ce navigateur"}
-                </button>
+                      sur votre disque dur : enregistrement direct et
+                      conservation même si le navigateur est vidé.
+                    </p>
+                    <button
+                      type="button"
+                      disabled={busyMode !== null}
+                      onClick={() => void handleAcceptPcFolder()}
+                      className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 disabled:opacity-45 text-white px-4 py-2.5 text-xs font-bold shadow-sm transition-colors cursor-pointer"
+                    >
+                      {busyMode === "pc" ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <FolderPlus className="w-4 h-4" />
+                      )}
+                      Choisir un dossier sur mon ordinateur
+                    </button>
+                  </>
+                ) : pcBlockInfo ? (
+                  <PcFolderBrowserTip info={pcBlockInfo} compact />
+                ) : (
+                  <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
+                    Indisponible sur ce navigateur. Utilisez Google Drive
+                    ci-dessus ou Chrome / Edge sur PC.
+                  </p>
+                )}
               </div>
 
               {error && (

@@ -81,6 +81,99 @@ export function isPcFolderSyncSupported(): boolean {
   return typeof (window as DirectoryPickerWindow).showDirectoryPicker === "function";
 }
 
+export type BlockingBrowserKind =
+  | "brave"
+  | "firefox"
+  | "safari"
+  | "mobile"
+  | "other";
+
+export interface PcFolderBlockInfo {
+  kind: BlockingBrowserKind;
+  badge: string;
+  shortLabel: string;
+  explanation: string;
+  copyableFlagUrl?: string;
+  copyLabel?: string;
+}
+
+export async function detectPcFolderBlockInfo(): Promise<PcFolderBlockInfo> {
+  if (typeof navigator === "undefined") {
+    return {
+      kind: "other",
+      badge: "Non supporté",
+      shortLabel: "Chrome / Edge PC",
+      explanation:
+        "Ce navigateur ne supporte pas l'écriture directe sur le disque. Utilisez Google Drive (recommandé, fonctionne partout) ou ouvrez SIMPLE VM dans Chrome / Edge.",
+    };
+  }
+
+  const ua = navigator.userAgent || "";
+  const isMobile = /Android|iPhone|iPad|iPod|Mobile/i.test(ua);
+  if (isMobile) {
+    return {
+      kind: "mobile",
+      badge: "PC uniquement",
+      shortLabel: "Réservé au PC",
+      explanation:
+        "L'accès direct à un dossier local n'est pas disponible sur mobile. Utilisez Google Drive (recommandé, synchronisé avec votre PC) ou le stockage du navigateur (~2 Go).",
+    };
+  }
+
+  // Détection officielle Brave (navigator.brave.isBrave())
+  const navWithBrave = navigator as Navigator & {
+    brave?: { isBrave?: () => Promise<boolean> };
+  };
+  let isBrave = false;
+  try {
+    if (typeof navWithBrave.brave?.isBrave === "function") {
+      isBrave = await navWithBrave.brave.isBrave();
+    }
+  } catch {
+    isBrave = false;
+  }
+
+  if (isBrave) {
+    return {
+      kind: "brave",
+      badge: "Bloqué par Brave",
+      shortLabel: "Activable dans Brave",
+      explanation:
+        "Brave désactive l'accès direct aux dossiers par défaut. Pour l'activer en 10 s : collez le lien ci-dessous dans un nouvel onglet Brave → passez sur « Enabled » → cliquez « Relaunch ». Sinon, utilisez Google Drive (fonctionne directement dans Brave).",
+      copyableFlagUrl: "brave://flags/#file-system-access-api",
+      copyLabel: "Copier brave://flags/#file-system-access-api",
+    };
+  }
+
+  if (/Firefox\//i.test(ua)) {
+    return {
+      kind: "firefox",
+      badge: "Bloqué par Firefox",
+      shortLabel: "Indisponible sur Firefox",
+      explanation:
+        "Firefox ne permet pas encore aux sites web d'écrire directement dans un dossier du PC (File System Access API non implémentée). Utilisez Google Drive (100 % automatique dans Firefox) ou ouvrez SIMPLE VM dans Chrome ou Edge.",
+    };
+  }
+
+  if (/Safari/i.test(ua) && !/Chrome|Chromium|Edg|OPR|Firefox/i.test(ua)) {
+    return {
+      kind: "safari",
+      badge: "Bloqué par Safari",
+      shortLabel: "Indisponible sur Safari",
+      explanation:
+        "Safari n'autorise pas les sites web à écrire directement dans un dossier du Mac. Utilisez Google Drive (100 % automatique dans Safari) ou ouvrez SIMPLE VM dans Chrome ou Edge.",
+    };
+  }
+
+  return {
+    kind: "other",
+    badge: "Bloqué par ce navigateur",
+    shortLabel: "Chrome / Edge PC",
+    explanation:
+      "Ce navigateur désactive l'accès direct aux dossiers du PC (File System Access API). Utilisez Google Drive (recommandé, fonctionne sur tous les navigateurs) ou ouvrez SIMPLE VM dans Chrome ou Edge.",
+  };
+}
+
 function withTimeout<T>(
   promise: Promise<T>,
   timeoutMs: number,

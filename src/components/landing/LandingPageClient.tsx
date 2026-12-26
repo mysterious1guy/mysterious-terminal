@@ -52,12 +52,15 @@ import {
 } from "@/lib/storage/google-drive-sync";
 import {
   deleteWorkspaceSubdirOnPc,
+  detectPcFolderBlockInfo,
   getLinkedPcFolder,
   getWorkspaceFolderName,
   isPcFolderSyncSupported,
   pickAndLinkPcFolder,
   type LinkedPcFolderInfo,
+  type PcFolderBlockInfo,
 } from "@/lib/storage/pc-folder-sync";
+import { PcFolderBrowserTip } from "@/components/storage/PcFolderBrowserTip";
 import type {
   SavedSessionMetadata,
   StoragePreferenceMode,
@@ -112,6 +115,8 @@ export function LandingPageClient() {
     null
   );
   const [pcSyncSupported, setPcSyncSupported] = useState(false);
+  const [pcBlockInfo, setPcBlockInfo] = useState<PcFolderBlockInfo | null>(null);
+  const [showPcBlockTip, setShowPcBlockTip] = useState(false);
   const [driveConfigured, setDriveConfigured] = useState(false);
   const [driveState, setDriveState] =
     useState<GoogleDriveConnectionState | null>(null);
@@ -142,6 +147,9 @@ export function LandingPageClient() {
     const driveOk = isGoogleDriveConfigured();
     setPcSyncSupported(pcOk);
     setDriveConfigured(driveOk);
+    if (!pcOk) {
+      void detectPcFolderBlockInfo().then((info) => setPcBlockInfo(info));
+    }
 
     const savedChoice = loadStoredStorageChoice();
     const initialDrive = loadGoogleDriveState();
@@ -200,6 +208,7 @@ export function LandingPageClient() {
 
   const handleSelectStorageOption = async (mode: StoragePreferenceMode) => {
     setStorageHint(null);
+    setShowPcBlockTip(false);
     setFormError(null);
 
     if (mode === "browser") {
@@ -209,9 +218,11 @@ export function LandingPageClient() {
 
     if (mode === "pc-folder") {
       if (!pcSyncSupported) {
-        setStorageHint(
-          "Votre navigateur bloque l'accès direct aux dossiers du PC (Brave le désactive par défaut, ainsi que Safari/Firefox/mobile). Utilisez Chrome ou Edge sur PC, ou activez brave://flags/#file-system-access-api dans Brave."
-        );
+        setShowPcBlockTip(true);
+        if (!pcBlockInfo) {
+          const info = await detectPcFolderBlockInfo();
+          setPcBlockInfo(info);
+        }
         return;
       }
       setSelectedStorageMode("pc-folder");
@@ -873,7 +884,9 @@ export function LandingPageClient() {
                         ? "En attente clé OAuth Google"
                         : driveState && !driveState.needsReconnect
                           ? driveState.email || "Connecté · PC & Mobile"
-                          : "Cloud · PC & Mobile"}
+                          : !pcSyncSupported
+                            ? "Recommandé · PC & Mobile"
+                            : "Cloud · PC & Mobile"}
                     </p>
                   </button>
 
@@ -907,7 +920,7 @@ export function LandingPageClient() {
                     </div>
                     <p className="text-[10px] leading-snug text-[var(--text-muted)] truncate">
                       {!pcSyncSupported
-                        ? "Chrome / Edge PC"
+                        ? pcBlockInfo?.shortLabel || "Chrome / Edge PC"
                         : storagePickerBusy === "pc-folder"
                           ? "En attente du dossier..."
                           : linkedPcFolder
@@ -945,6 +958,20 @@ export function LandingPageClient() {
                     </p>
                   </button>
                 </div>
+
+                {showPcBlockTip && pcBlockInfo && (
+                  <div className="rounded-xl border border-amber-500/35 bg-amber-500/5 p-3">
+                    <PcFolderBrowserTip
+                      info={pcBlockInfo}
+                      compact
+                      driveAvailable={driveConfigured}
+                      onUseDrive={() => {
+                        setShowPcBlockTip(false);
+                        void handleSelectStorageOption("google-drive");
+                      }}
+                    />
+                  </div>
+                )}
 
                 {storageHint && (
                   <div className="flex items-start justify-between gap-2 text-[11px] leading-relaxed text-[var(--text-secondary)] bg-[var(--bg-secondary)] border border-[var(--border-subtle)] rounded-lg px-3 py-2">

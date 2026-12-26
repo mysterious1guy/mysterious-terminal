@@ -33,6 +33,11 @@ import {
 } from "@/lib/vm/session-intent";
 import { useTheme } from "@/components/theme/ThemeContext";
 import { ConfirmDeleteSessionModal } from "@/components/storage/ConfirmDeleteSessionModal";
+import { PcFolderBrowserTip } from "@/components/storage/PcFolderBrowserTip";
+import {
+  detectPcFolderBlockInfo,
+  type PcFolderBlockInfo,
+} from "@/lib/storage/pc-folder-sync";
 import type {
   HotUpdateResult,
   NetworkRelayType,
@@ -159,6 +164,13 @@ export function SettingsDrawer({
 
   // Formulaire profil à chaud
   const [usernameInput, setUsernameInput] = useState(currentUsername);
+  const [pcBlockInfo, setPcBlockInfo] = useState<PcFolderBlockInfo | null>(null);
+
+  useEffect(() => {
+    if (!pcSyncSupported) {
+      void detectPcFolderBlockInfo().then((info) => setPcBlockInfo(info));
+    }
+  }, [pcSyncSupported]);
   const [hostnameInput, setHostnameInput] = useState(currentHostname);
   const [newUserPassword, setNewUserPassword] = useState("");
   const [newRootPassword, setNewRootPassword] = useState("");
@@ -654,6 +666,10 @@ export function SettingsDrawer({
                     <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-500">
                       Clé OAuth requise
                     </span>
+                  ) : !pcSyncSupported ? (
+                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-500">
+                      Recommandé
+                    </span>
                   ) : null}
                 </div>
 
@@ -742,23 +758,21 @@ export function SettingsDrawer({
                       Actif
                     </span>
                   ) : !pcSyncSupported ? (
-                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-neutral-500/15 text-[var(--text-muted)]">
-                      Bloqué par ce navigateur
+                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-500">
+                      {pcBlockInfo?.badge || "Bloqué par ce navigateur"}
                     </span>
                   ) : null}
                 </div>
 
                 {!pcSyncSupported ? (
-                  <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
-                    Ce navigateur bloque l&apos;accès direct aux dossiers du PC
-                    (Brave le désactive par défaut, ainsi que Safari/Firefox/mobile).
-                    Utilisez <strong>Chrome</strong> ou <strong>Edge</strong>, ou
-                    activez{" "}
-                    <code className="font-terminal">
-                      brave://flags/#file-system-access-api
-                    </code>{" "}
-                    dans Brave.
-                  </p>
+                  pcBlockInfo ? (
+                    <PcFolderBrowserTip info={pcBlockInfo} compact />
+                  ) : (
+                    <p className="text-[11px] text-[var(--text-muted)] leading-relaxed">
+                      Ce navigateur bloque l&apos;accès direct aux dossiers du
+                      PC. Utilisez Google Drive (recommandé) ou Chrome / Edge.
+                    </p>
+                  )
                 ) : linkedPcFolderLabel ? (
                   <>
                     <div className="flex items-center justify-between gap-2 text-xs">
