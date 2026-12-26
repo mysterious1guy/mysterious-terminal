@@ -44,6 +44,7 @@ import {
   deleteWorkspaceSubdirOnPc,
   ensurePcFolderPermission,
   getLinkedPcFolder,
+  getWorkspaceFolderName,
   getWorkspaceSubdirHandle,
   gunzipArrayBuffer,
   isPcFolderSyncSupported,
@@ -62,6 +63,7 @@ import {
   saveUserPreferences,
 } from "@/lib/vm/session-intent";
 import { FeedbackModal } from "@/components/feedback/FeedbackModal";
+import { StorageFullModal } from "@/components/storage/StorageFullModal";
 import { StorageUpdateModal } from "@/components/storage/StorageUpdateModal";
 import { usePwa } from "@/components/pwa/PwaContext";
 import { broadcastVmPresenceContext } from "@/components/telemetry/LivePresenceTracker";
@@ -129,6 +131,7 @@ export default function TerminalWorkspaceClient() {
   const pendingPcSyncRef = useRef<LinkedPcFolderInfo | null>(null);
   const pendingDriveSyncRef = useRef<GoogleDriveConnectionState | null>(null);
   const pcSyncInFlightRef = useRef(false);
+  const inFlightSavePromiseRef = useRef<Promise<void> | null>(null);
   const isReturningHomeRef = useRef(false);
 
   const [credentials, setCredentials] = useState(initialIntent.credentials);
@@ -168,6 +171,8 @@ export default function TerminalWorkspaceClient() {
   const [storageAlert, setStorageAlert] = useState<StorageAlertState | null>(
     null
   );
+  const [storageWriteLocked, setStorageWriteLocked] = useState(false);
+  const [storageFullModalOpen, setStorageFullModalOpen] = useState(false);
   const [activeStorageMode, setActiveStorageMode] =
     useState<StoragePreferenceMode>(
       () => initialIntent.storageMode ?? loadStoredStorageChoice() ?? "browser"
@@ -752,262 +757,299 @@ export default function TerminalWorkspaceClient() {
     [hydrateFromOpfsAndBoot, initialIntent, runtimeConfig]
   );
 
+  // Verrouille /home en lecture seule au niveau noyau Linux (EROFS) si le stockage actif est plein,
+  // ou le déverrouille dès que l'utilisateur change de stockage / libère de l'espace.
+  const applyStorageLockState = useCallback(
+    async (locked: boolean, openModal = false) => {
+      setStorageWriteLocked(locked);
+      if (openModal && locked) {
+        setStorageFullModalOpen(true);
+      } else if (!locked) {
+        setStorageFullModalOpen(false);
+      }
+      if (controllerRef.current && status === "ready") {
+        await controllerRef.current.setHomeReadOnly(locked);
+      }
+    },
+    [status]
+  );
+
   // Sauvegarde manuelle & automatique de /home (.tar.gz) + état mémoire v86 dans OPFS
   // Gère proprement tous les cas limites : disque PC plein, Google Drive plein, quota navigateur saturé, hors-ligne.
   const handleSaveSession = useCallback(
     async (silent = false) => {
-      if (!controllerRef.current || status !== "ready" || isSavingSession) {
+      if (!controllerRef.current || status !== "ready") {
         return;
       }
-      setIsSavingSession(true);
-      let browserQuotaHit = false;
-      const alertBox: { current: StorageAlertState | null } = { current: null };
-      const getAlert = (): StorageAlertState | null => alertBox.current;
-      try {
-        // 1. Sauvegarde PRIORITAIRE et légère de /home/<user> (.tar.gz) dans OPFS (survit aux updates Debian)
-        const homeArchive = await controllerRef.current
-          .exportHomeArchive(credentials.username, true)
-          .catch(() => null);
-        if (homeArchive && homeArchive.byteLength > 0) {
-          try {
-            await opfsStorage.saveUserHomeArchive(homeArchive, {
-              username: credentials.username,
-              hostname: credentials.hostname,
-            });
-          } catch (homeErr) {
-            if (isQuotaExceededError(homeErr)) {
-              browserQuotaHit = true;
-              alertBox.current = {
-                level: "error",
-                code: "BROWSER_FULL",
-                title: "Stockage du navigateur saturé (~2 Go atteints)",
-                message:
-                  "Le navigateur n'a plus assez d'espace libre. Basculez vers votre disque PC ou Google Drive dans Paramètres pour sécuriser vos fichiers.",
-              };
+      if (inFlightSavePromiseRef.current) {
+        await inFlightSavePromiseRef.current;
+        return;
+      }
+      const runSave = async () => {
+        setIsSavingSession(true);
+        let browserQuotaHit = false;
+        const alertBox: { current: StorageAlertState | null } = { current: null };
+        const getAlert = (): StorageAlertState | null => alertBox.current;
+        try {
+          // 1. Sauvegarde PRIORITAIRE et légère de /home/<user> (.tar.gz) dans OPFS (survit aux updates Debian)
+          const homeArchive = await controllerRef.current!
+            .exportHomeArchive(credentials.username, true)
+            .catch(() => null);
+          if (homeArchive && homeArchive.byteLength > 0) {
+            try {
+              await opfsStorage.saveUserHomeArchive(homeArchive, {
+                username: credentials.username,
+                hostname: credentials.hostname,
+              });
+            } catch (homeErr) {
+              if (isQuotaExceededError(homeErr)) {
+                browserQuotaHit = true;
+                alertBox.current = {
+                  level: "error",
+                  code: "BROWSER_FULL",
+                  title: "Stockage du navigateur saturé (~2 Go atteints)",
+                  message:
+                    "Le navigateur n'a plus assez d'espace libre. Basculez vers votre Google Drive ou un dossier sur votre PC pour continuer sans rien perdre.",
+                };
+              }
             }
           }
-        }
 
-        // 2. Sauvegarde de l'état mémoire complet v86 (protégée contre QuotaExceededError sans toucher à /home)
-        if (!browserQuotaHit) {
-          try {
-            const stateBuffer = await controllerRef.current.saveState();
-            if (
-              !cleanBootStateRef.current &&
-              !bootMediaRef.current?.isSavedUserSession
-            ) {
-              cleanBootStateRef.current = stateBuffer;
-            }
-            const meta = await opfsStorage.saveUserSession(stateBuffer, {
-              username: credentials.username,
-              hostname: credentials.hostname,
-              imageSha256: runtimeConfig.debianImageSha256,
-            });
-            saveLaunchIntent({
-              credentials,
-              resumeSavedSession: true,
-              storageMode: activeStorageModeRef.current,
-            });
-            setLastSavedAt(meta.updatedAt);
-          } catch (stateErr) {
-            if (isQuotaExceededError(stateErr)) {
-              browserQuotaHit = true;
-              alertBox.current = {
-                level: "error",
-                code: "BROWSER_FULL",
-                title: "Quota navigateur saturé (~2 Go)",
-                message:
-                  "Vos fichiers /home restent sauvegardés, mais l'instantané mémoire est trop lourd pour le navigateur. Passez sur un dossier PC ou Google Drive dans Paramètres.",
-              };
-            } else {
-              throw stateErr;
+          // 2. Sauvegarde de l'état mémoire complet v86 (protégée contre QuotaExceededError sans toucher à /home)
+          if (!browserQuotaHit && controllerRef.current) {
+            try {
+              const stateBuffer = await controllerRef.current.saveState();
+              if (
+                !cleanBootStateRef.current &&
+                !bootMediaRef.current?.isSavedUserSession
+              ) {
+                cleanBootStateRef.current = stateBuffer;
+              }
+              const meta = await opfsStorage.saveUserSession(stateBuffer, {
+                username: credentials.username,
+                hostname: credentials.hostname,
+                imageSha256: runtimeConfig.debianImageSha256,
+              });
+              saveLaunchIntent({
+                credentials,
+                resumeSavedSession: true,
+                storageMode: activeStorageModeRef.current,
+              });
+              setLastSavedAt(meta.updatedAt);
+            } catch (stateErr) {
+              if (isQuotaExceededError(stateErr)) {
+                browserQuotaHit = true;
+                alertBox.current = {
+                  level: "error",
+                  code: "BROWSER_FULL",
+                  title: "Quota navigateur saturé (~2 Go)",
+                  message:
+                    "Vos fichiers /home restent protégés, mais l'espace du navigateur est plein. Choisissez Google Drive ou un dossier sur votre PC pour continuer.",
+                };
+              } else {
+                throw stateErr;
+              }
             }
           }
-        }
 
-        // 3 & 4. Synchronisation STRICTEMENT sur le mode de stockage choisi par l'utilisateur
-        // (Google Drive UNIQUEMENT si mode "google-drive" ; Disque PC UNIQUEMENT si mode "pc-folder")
-        const chosenMode = activeStorageModeRef.current;
-        const currentDrive = loadGoogleDriveState();
-        let syncedToDrive = false;
-        let syncedToPc = false;
-        const syncJobs: Promise<void>[] = [];
+          // 3 & 4. Synchronisation STRICTEMENT sur le mode de stockage choisi par l'utilisateur
+          // (Google Drive UNIQUEMENT si mode "google-drive" ; Disque PC UNIQUEMENT si mode "pc-folder")
+          const chosenMode = activeStorageModeRef.current;
+          const currentDrive = loadGoogleDriveState();
+          let syncedToDrive = false;
+          let syncedToPc = false;
+          const syncJobs: Promise<void>[] = [];
 
-        if (
-          chosenMode === "google-drive" &&
-          homeArchive &&
-          homeArchive.byteLength > 0 &&
-          currentDrive &&
-          !currentDrive.needsReconnect
-        ) {
-          syncJobs.push(
-            uploadHomeArchiveToDrive(credentials.username, homeArchive)
-              .then((driveRes) => {
-                syncedToDrive = driveRes.ok;
-                setDriveState(loadGoogleDriveState());
-                if (!driveRes.ok && driveRes.errorCode) {
-                  if (driveRes.errorCode === "DRIVE_FULL") {
-                    const msg =
-                      driveRes.errorMessage ||
-                      "Votre espace Google Drive est plein. Vos fichiers restent sauvegardés localement.";
-                    alertBox.current = {
-                      level: "error",
-                      code: "DRIVE_FULL",
-                      title: "Google Drive plein",
-                      message: msg,
-                    };
-                    setDriveFeedback(msg);
-                  } else if (driveRes.errorCode === "AUTH_EXPIRED") {
-                    alertBox.current = {
-                      level: "warning",
-                      code: "DRIVE_AUTH_EXPIRED",
-                      title: "Reconnexion Google Drive requise",
-                      message:
+          if (
+            chosenMode === "google-drive" &&
+            homeArchive &&
+            homeArchive.byteLength > 0 &&
+            currentDrive &&
+            !currentDrive.needsReconnect
+          ) {
+            syncJobs.push(
+              uploadHomeArchiveToDrive(credentials.username, homeArchive)
+                .then((driveRes) => {
+                  syncedToDrive = driveRes.ok;
+                  setDriveState(loadGoogleDriveState());
+                  if (!driveRes.ok && driveRes.errorCode) {
+                    if (driveRes.errorCode === "DRIVE_FULL") {
+                      const msg =
                         driveRes.errorMessage ||
-                        "Reconnectez Google Drive dans Paramètres.",
-                    };
-                  } else if (
-                    driveRes.errorCode === "OFFLINE" &&
-                    !alertBox.current
-                  ) {
-                    alertBox.current = {
-                      level: "warning",
-                      code: "OFFLINE_PENDING",
-                      title: "Hors ligne — synchro Drive en attente",
-                      message:
-                        driveRes.errorMessage ||
-                        "Envoi Google Drive automatique au retour d'Internet.",
-                    };
+                        "Votre espace Google Drive est plein. Libérez de l'espace ou basculez vers le disque PC / navigateur.";
+                      alertBox.current = {
+                        level: "error",
+                        code: "DRIVE_FULL",
+                        title: "Google Drive plein",
+                        message: msg,
+                      };
+                      setDriveFeedback(msg);
+                    } else if (driveRes.errorCode === "AUTH_EXPIRED") {
+                      alertBox.current = {
+                        level: "warning",
+                        code: "DRIVE_AUTH_EXPIRED",
+                        title: "Reconnexion Google Drive requise",
+                        message:
+                          driveRes.errorMessage ||
+                          "Reconnectez Google Drive dans Paramètres.",
+                      };
+                    } else if (
+                      driveRes.errorCode === "OFFLINE" &&
+                      !alertBox.current
+                    ) {
+                      alertBox.current = {
+                        level: "warning",
+                        code: "OFFLINE_PENDING",
+                        title: "Hors ligne — synchro Drive en attente",
+                        message:
+                          driveRes.errorMessage ||
+                          "Envoi Google Drive automatique au retour d'Internet.",
+                      };
+                    }
                   }
-                }
-              })
-              .catch(() => undefined)
-          );
-        }
+                })
+                .catch(() => undefined)
+            );
+          }
 
-        if (
-          chosenMode === "pc-folder" &&
-          linkedPcFolder?.granted &&
-          !pcSyncInFlightRef.current
-        ) {
-          syncJobs.push(
-            (async () => {
-              pcSyncInFlightRef.current = true;
-              try {
-                const subdir = await getWorkspaceSubdirHandle(
-                  linkedPcFolder.parentHandle,
-                  credentials.username,
-                  true
-                );
-                if (!subdir) {
-                  alertBox.current = {
-                    level: "warning",
-                    code: "PERMISSION_LOST",
-                    title: "Dossier PC introuvable ou non autorisé",
-                    message:
-                      "Réactivez ou choisissez à nouveau votre dossier PC dans Paramètres (vos fichiers restent sauvegardés localement).",
-                  };
-                  setLinkedPcFolder((prev) =>
-                    prev ? { ...prev, granted: false } : prev
+          if (
+            chosenMode === "pc-folder" &&
+            linkedPcFolder?.granted &&
+            !pcSyncInFlightRef.current
+          ) {
+            syncJobs.push(
+              (async () => {
+                pcSyncInFlightRef.current = true;
+                try {
+                  const subdir = await getWorkspaceSubdirHandle(
+                    linkedPcFolder.parentHandle,
+                    credentials.username,
+                    true
                   );
-                  return;
-                }
-                let tarBuf = homeArchive
-                  ? await gunzipArrayBuffer(homeArchive)
-                  : null;
-                if (!tarBuf && controllerRef.current) {
-                  tarBuf = await controllerRef.current
-                    .exportHomeArchive(credentials.username, false)
-                    .catch(() => null);
-                }
-                if (tarBuf) {
-                  const writeRes = await writeTarToPcFolder(tarBuf, subdir);
-                  if (writeRes.ok) {
-                    syncedToPc = true;
-                  } else if (writeRes.errorCode === "DISK_FULL") {
-                    const msg =
-                      writeRes.errorMessage ||
-                      "Le disque dur de votre ordinateur est plein. Vos fichiers restent sauvegardés dans le navigateur.";
-                    alertBox.current = {
-                      level: "error",
-                      code: "DISK_FULL",
-                      title: "Disque dur du PC plein",
-                      message: msg,
-                    };
-                    setPcSyncFeedback(msg);
-                  } else if (
-                    writeRes.errorCode === "PERMISSION_LOST" ||
-                    writeRes.errorCode === "FOLDER_MISSING"
-                  ) {
-                    const msg =
-                      writeRes.errorMessage ||
-                      "Réactivez l'accès au dossier PC dans Paramètres.";
+                  if (!subdir) {
                     alertBox.current = {
                       level: "warning",
                       code: "PERMISSION_LOST",
-                      title: "Accès au dossier PC interrompu",
-                      message: msg,
+                      title: "Dossier PC introuvable ou non autorisé",
+                      message:
+                        "Réactivez ou choisissez à nouveau votre dossier PC dans Paramètres (vos fichiers restent sauvegardés localement).",
                     };
                     setLinkedPcFolder((prev) =>
                       prev ? { ...prev, granted: false } : prev
                     );
-                    setPcSyncFeedback(msg);
+                    return;
                   }
+                  let tarBuf = homeArchive
+                    ? await gunzipArrayBuffer(homeArchive)
+                    : null;
+                  if (!tarBuf && controllerRef.current) {
+                    tarBuf = await controllerRef.current
+                      .exportHomeArchive(credentials.username, false)
+                      .catch(() => null);
+                  }
+                  if (tarBuf) {
+                    const writeRes = await writeTarToPcFolder(tarBuf, subdir);
+                    if (writeRes.ok) {
+                      syncedToPc = true;
+                    } else if (writeRes.errorCode === "DISK_FULL") {
+                      const msg =
+                        writeRes.errorMessage ||
+                        "Le disque dur de votre ordinateur est plein. Libérez de l'espace ou basculez vers Google Drive / navigateur.";
+                      alertBox.current = {
+                        level: "error",
+                        code: "DISK_FULL",
+                        title: "Disque dur du PC plein",
+                        message: msg,
+                      };
+                      setPcSyncFeedback(msg);
+                    } else if (
+                      writeRes.errorCode === "PERMISSION_LOST" ||
+                      writeRes.errorCode === "FOLDER_MISSING"
+                    ) {
+                      const msg =
+                        writeRes.errorMessage ||
+                        "Réactivez l'accès au dossier PC dans Paramètres.";
+                      alertBox.current = {
+                        level: "warning",
+                        code: "PERMISSION_LOST",
+                        title: "Accès au dossier PC interrompu",
+                        message: msg,
+                      };
+                      setLinkedPcFolder((prev) =>
+                        prev ? { ...prev, granted: false } : prev
+                      );
+                      setPcSyncFeedback(msg);
+                    }
+                  }
+                } finally {
+                  pcSyncInFlightRef.current = false;
                 }
-              } finally {
-                pcSyncInFlightRef.current = false;
-              }
-            })()
-          );
-        }
-
-        if (syncJobs.length > 0) {
-          await Promise.allSettled(syncJobs);
-        }
-
-        const finalAlert = getAlert();
-        if (finalAlert) {
-          setStorageAlert(finalAlert);
-          if (!silent) {
-            flashFeedback(finalAlert.title);
+              })()
+            );
           }
-        } else {
-          setStorageAlert((prev) =>
-            prev?.code === "BROWSER_NEAR_FULL" ? prev : null
-          );
-          if (!silent) {
-            flashFeedback(
-              syncedToDrive && syncedToPc
-                ? "Sauvegardé automatiquement (PC + Google Drive)"
-                : syncedToDrive
+
+          if (syncJobs.length > 0) {
+            await Promise.allSettled(syncJobs);
+          }
+
+          const finalAlert = getAlert();
+          if (finalAlert) {
+            setStorageAlert(finalAlert);
+            const isFullError =
+              finalAlert.code === "BROWSER_FULL" ||
+              finalAlert.code === "DRIVE_FULL" ||
+              finalAlert.code === "DISK_FULL";
+            if (isFullError) {
+              await applyStorageLockState(true, true);
+            }
+            if (!silent) {
+              flashFeedback(finalAlert.title);
+            }
+          } else {
+            setStorageAlert((prev) =>
+              prev?.code === "BROWSER_NEAR_FULL" ? prev : null
+            );
+            if (storageWriteLocked) {
+              await applyStorageLockState(false);
+            }
+            if (!silent) {
+              flashFeedback(
+                syncedToDrive
                   ? "Sauvegardé automatiquement (local + Google Drive)"
                   : syncedToPc && linkedPcFolder
                     ? `Sauvegardé automatiquement dans ${linkedPcFolder.workspaceFolderName}`
                     : "Session & fichiers sauvegardés automatiquement"
+              );
+            }
+          }
+          void refreshStorageQuotas();
+        } catch (err) {
+          if (!silent) {
+            flashFeedback(
+              err instanceof Error
+                ? `Erreur sauvegarde : ${err.message}`
+                : "Échec de la sauvegarde"
             );
           }
+        } finally {
+          setIsSavingSession(false);
+          inFlightSavePromiseRef.current = null;
         }
-        void refreshStorageQuotas();
-      } catch (err) {
-        if (!silent) {
-          flashFeedback(
-            err instanceof Error
-              ? `Erreur sauvegarde : ${err.message}`
-              : "Échec de la sauvegarde"
-          );
-        }
-      } finally {
-        setIsSavingSession(false);
-      }
+      };
+
+      const p = runSave();
+      inFlightSavePromiseRef.current = p;
+      await p;
     },
     [
+      applyStorageLockState,
       credentials,
       flashFeedback,
-      isSavingSession,
       linkedPcFolder,
       refreshStorageQuotas,
       runtimeConfig.debianImageSha256,
       status,
+      storageWriteLocked,
     ]
   );
 
@@ -1068,7 +1110,9 @@ export default function TerminalWorkspaceClient() {
             };
             setStorageAlert(alert);
             setPcSyncFeedback(alert.message);
-            if (res.errorCode !== "DISK_FULL") {
+            if (res.errorCode === "DISK_FULL") {
+              await applyStorageLockState(true, true);
+            } else {
               setLinkedPcFolder((prev) =>
                 prev ? { ...prev, granted: false } : prev
               );
@@ -1076,10 +1120,14 @@ export default function TerminalWorkspaceClient() {
             return;
           }
           setStorageAlert((prev) =>
-            prev?.code === "DISK_FULL" || prev?.code === "PERMISSION_LOST"
+            prev?.code === "DISK_FULL" ||
+            prev?.code === "PERMISSION_LOST" ||
+            prev?.code === "BROWSER_FULL" ||
+            prev?.code === "DRIVE_FULL"
               ? null
               : prev
           );
+          await applyStorageLockState(false);
           if (notifyOnDone) {
             const detail =
               res.filesWritten > 0
@@ -1132,6 +1180,8 @@ export default function TerminalWorkspaceClient() {
       saveStoredStorageChoice("pc-folder");
       setActiveStorageMode("pc-folder");
       setLinkedPcFolder(info);
+      setStorageAlert(null);
+      await applyStorageLockState(false);
       const instantMsg = `Dossier ${info.parentName}/${info.workspaceFolderName} lié · synchronisation en cours...`;
       setPcSyncFeedback(instantMsg);
       flashFeedback(`Dossier ${info.workspaceFolderName} lié`);
@@ -1167,6 +1217,8 @@ export default function TerminalWorkspaceClient() {
       saveStoredStorageChoice("pc-folder");
       setActiveStorageMode("pc-folder");
       setLinkedPcFolder(activeInfo);
+      setStorageAlert(null);
+      await applyStorageLockState(false);
       const instantMsg = `Disque PC ${activeInfo.workspaceFolderName} activé · synchronisation en cours...`;
       setPcSyncFeedback(instantMsg);
       flashFeedback(`Stockage basculé sur ${activeInfo.workspaceFolderName}`);
@@ -1215,15 +1267,20 @@ export default function TerminalWorkspaceClient() {
               title: "Google Drive plein",
               message:
                 upRes.errorMessage ||
-                "Votre Google Drive est plein. Vos fichiers restent sauvegardés localement.",
+                "Votre Google Drive est plein. Libérez de l'espace ou basculez vers le disque PC / navigateur.",
             });
             setDriveFeedback(upRes.errorMessage || "Google Drive plein.");
+            await applyStorageLockState(true, true);
           } else if (upRes.ok) {
             setStorageAlert((prev) =>
-              prev?.code === "DRIVE_FULL" || prev?.code === "DRIVE_AUTH_EXPIRED"
+              prev?.code === "DRIVE_FULL" ||
+              prev?.code === "DRIVE_AUTH_EXPIRED" ||
+              prev?.code === "BROWSER_FULL" ||
+              prev?.code === "DISK_FULL"
                 ? null
                 : prev
             );
+            await applyStorageLockState(false);
             void refreshStorageQuotas();
           }
         }
@@ -1255,6 +1312,8 @@ export default function TerminalWorkspaceClient() {
       saveStoredStorageChoice("google-drive");
       setActiveStorageMode("google-drive");
       setDriveState(existing);
+      setStorageAlert(null);
+      await applyStorageLockState(false);
       const msg = `Stockage basculé sur Google Drive (${existing.email || "compte actif"})`;
       setDriveFeedback(msg);
       flashFeedback(msg);
@@ -1276,6 +1335,8 @@ export default function TerminalWorkspaceClient() {
       saveStoredStorageChoice("google-drive");
       setActiveStorageMode("google-drive");
       setDriveState(res.connection);
+      setStorageAlert(null);
+      await applyStorageLockState(false);
       const msg = `Google Drive connecté (${res.connection.email || "compte vérifié"}) · synchro auto active`;
       setDriveFeedback(msg);
       flashFeedback(msg);
@@ -1315,9 +1376,10 @@ export default function TerminalWorkspaceClient() {
     setStorageAlert(null);
     setPcSyncFeedback(null);
     setDriveFeedback(null);
+    await applyStorageLockState(false);
     flashFeedback("Stockage basculé sur le navigateur (~2 Go) uniquement");
     void refreshStorageQuotas();
-  }, [flashFeedback, refreshStorageQuotas]);
+  }, [applyStorageLockState, flashFeedback, refreshStorageQuotas]);
 
   // 1ʳᵉ sauvegarde automatique rapide (4s après boot) + sauvegarde périodique (60s)
   useEffect(() => {
@@ -1374,11 +1436,24 @@ export default function TerminalWorkspaceClient() {
       if (res.ok) {
         setCredentials((prev) => ({ ...prev, username: nextUsername }));
         saveUserPreferences({ username: nextUsername });
+        setLinkedPcFolder((prev) =>
+          prev
+            ? {
+                ...prev,
+                workspaceFolderName: getWorkspaceFolderName(nextUsername),
+              }
+            : prev
+        );
+        saveLaunchIntent({
+          credentials: { ...credentials, username: nextUsername },
+          resumeSavedSession: true,
+          storageMode: activeStorageModeRef.current,
+        });
         flashFeedback(`Utilisateur renommé : ${nextUsername}`);
       }
       return res;
     },
-    [credentials.username, flashFeedback]
+    [credentials, flashFeedback]
   );
 
   const handleHotUpdateHostname = useCallback(
@@ -1481,6 +1556,11 @@ export default function TerminalWorkspaceClient() {
         opfsStorage.clearUserHomeArchive(),
       ]);
       setLastSavedAt(null);
+      setStorageAlert(null);
+      setStorageWriteLocked(false);
+      setStorageFullModalOpen(false);
+      setPcSyncFeedback(null);
+      setDriveFeedback(null);
       flashFeedback("Session réinitialisée — redémarrage propre de Debian");
 
       const effectiveImageUrl =
@@ -1523,6 +1603,11 @@ export default function TerminalWorkspaceClient() {
       await refreshOfflineReadiness();
       bootMediaRef.current = null;
       setLastSavedAt(null);
+      setStorageAlert(null);
+      setStorageWriteLocked(false);
+      setStorageFullModalOpen(false);
+      setPcSyncFeedback(null);
+      setDriveFeedback(null);
       setStatus("needs-image");
       setStatusDetail("Stockage local vidé. Rechargez ou téléchargez l'image Debian.");
       setSettingsOpen(false);
@@ -2116,6 +2201,9 @@ export default function TerminalWorkspaceClient() {
                 }
                 onOpenInTerminal={handleOpenDirInTerminal}
                 onSyncFromTerminal={handleSyncFilesFromTerminal}
+                storageWriteLocked={storageWriteLocked}
+                storageLockMessage={storageAlert?.title ?? null}
+                onOpenStorageRecovery={() => setStorageFullModalOpen(true)}
               />
             </DesktopWindow>
 
@@ -2243,7 +2331,17 @@ export default function TerminalWorkspaceClient() {
           {storageAlert ? (
             <button
               type="button"
-              onClick={() => setSettingsOpen(true)}
+              onClick={() => {
+                if (
+                  storageAlert.code === "BROWSER_FULL" ||
+                  storageAlert.code === "DRIVE_FULL" ||
+                  storageAlert.code === "DISK_FULL"
+                ) {
+                  setStorageFullModalOpen(true);
+                } else {
+                  setSettingsOpen(true);
+                }
+              }}
               className={`inline-flex items-center gap-1 font-semibold cursor-pointer hover:underline ${
                 storageAlert.level === "error"
                   ? "text-red-500"
@@ -2341,6 +2439,38 @@ export default function TerminalWorkspaceClient() {
           saveStoredStorageChoice("google-drive");
           setActiveStorageMode("google-drive");
           void syncAfterDriveConnected(conn);
+        }}
+      />
+
+      {/* Modale dédiée en cas de stockage plein (verrouillage /home RO + bascule 1 clic Drive / PC / Libérer) */}
+      <StorageFullModal
+        open={storageFullModalOpen}
+        alert={storageAlert}
+        driveConfigured={driveConfigured}
+        driveEmail={driveState?.email ?? null}
+        pcSyncSupported={pcSyncSupported}
+        linkedPcFolderLabel={
+          linkedPcFolder
+            ? `${linkedPcFolder.parentName}/${linkedPcFolder.workspaceFolderName}`
+            : null
+        }
+        driveBusy={driveBusy}
+        pcSyncBusy={pcSyncBusy}
+        onChooseDrive={handleConnectDrive}
+        onChoosePcFolder={
+          linkedPcFolder && storageAlert?.code !== "DISK_FULL"
+            ? handleReactivatePcFolder
+            : handleLinkPcFolder
+        }
+        onChooseBrowser={handleSwitchToBrowserOnly}
+        onUnlockToFreeSpace={async () => {
+          await applyStorageLockState(false);
+          flashFeedback(
+            "Déverrouillé temporairement : supprimez vos gros fichiers puis cliquez sur Sauvegarder"
+          );
+        }}
+        onRetrySave={async () => {
+          await handleSaveSession(false);
         }}
       />
 

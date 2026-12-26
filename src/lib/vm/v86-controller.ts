@@ -38,6 +38,7 @@ import {
   buildMkdirScript,
   buildReadFileScript,
   buildRenamePathScript,
+  buildSetHomeReadOnlyScript,
   buildSafeListDirScript,
   buildSwitchToUserCommand,
   buildTouchFileScript,
@@ -1041,6 +1042,32 @@ export class V86DebianController {
       buildDeletePathScript(targetPath, trashDir, permanent),
       8000
     );
+  }
+
+  /**
+   * Passe `/home` en lecture seule (`mount -o remount,ro /home`) lorsque le stockage
+   * est plein, ou le repasse en lecture/écriture (`remount,rw`) dès que l'utilisateur
+   * change de stockage ou libère de l'espace.
+   */
+  public async setHomeReadOnly(readOnly: boolean): Promise<boolean> {
+    if (!this.emulator || this.destroyed || this.phase !== "revealed") {
+      return false;
+    }
+    const ok = await this.sendControlScript(
+      buildSetHomeReadOnlyScript(readOnly),
+      8_000
+    );
+    if (ok && readOnly) {
+      this.callbacks.onSerialOutput?.(
+        "\r\n\x1b[1;31m[SIMPLE VM · STOCKAGE PLEIN]\x1b[0m /home passé en lecture seule (création/modification bloquée).\r\n" +
+          "\x1b[33m→ Basculez vers Google Drive / Disque PC ou libérez de l'espace dans la fenêtre qui s'affiche.\x1b[0m\r\n"
+      );
+    } else if (ok && !readOnly) {
+      this.callbacks.onSerialOutput?.(
+        "\r\n\x1b[1;32m[SIMPLE VM]\x1b[0m Stockage déverrouillé (/home de nouveau accessible en écriture).\r\n"
+      );
+    }
+    return ok;
   }
 
   public async getActiveTerminalCwd(): Promise<string | null> {

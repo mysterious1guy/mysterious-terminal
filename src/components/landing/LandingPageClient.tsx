@@ -441,6 +441,7 @@ export function LandingPageClient() {
         rootPassword,
       },
       resumeSavedSession: true,
+      storageMode: loadStoredStorageChoice() ?? selectedStorageMode,
     });
     router.push("/terminal");
   };
@@ -1070,6 +1071,7 @@ export function LandingPageClient() {
       <StorageUpdateModal
         username={savedSession?.username || savedHome?.username || username}
         returnPath="/"
+        enabled={!checkingSession && Boolean(savedSession || savedHome)}
         alreadyLinkedFolder={linkedPcFolder}
         alreadyConnectedDrive={driveState}
         onLinkedFolder={(info) => {

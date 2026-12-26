@@ -798,6 +798,27 @@ export function buildCleanup9pFileScript(archiveNameIn9p: string): string {
 }
 
 /**
+ * Verrouille (/home en lecture seule : EROFS) ou déverrouille (/home en lecture/écriture)
+ * le montage /home au niveau du noyau Linux lorsque le stockage externe ou navigateur est plein.
+ * Empêche toute création/modification silencieuse dans le terminal tant que l'espace n'est pas libéré
+ * ou que l'utilisateur n'a pas basculé vers Google Drive / Disque PC.
+ */
+export function buildSetHomeReadOnlyScript(readOnly: boolean): string {
+  if (readOnly) {
+    return `set -e
+if grep -q ' /home ' /proc/mounts 2>/dev/null; then
+  mount -o remount,ro /home 2>/dev/null || true
+fi
+`;
+  }
+  return `set -e
+if grep -q ' /home ' /proc/mounts 2>/dev/null; then
+  mount -o remount,rw /home 2>/dev/null || true
+fi
+`;
+}
+
+/**
  * Renvoie l'espace disque utilisé/disponible de /home et le poids du répertoire personnel.
  * Format TSV : mountType\ttotalBytes\tavailBytes\thomeUsedBytes
  */

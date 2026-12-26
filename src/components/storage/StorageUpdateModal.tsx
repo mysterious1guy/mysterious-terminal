@@ -32,6 +32,7 @@ import {
 interface StorageUpdateModalProps {
   username: string;
   returnPath?: string;
+  enabled?: boolean;
   alreadyLinkedFolder: LinkedPcFolderInfo | null;
   alreadyConnectedDrive: GoogleDriveConnectionState | null;
   onLinkedFolder?: (info: LinkedPcFolderInfo) => void;
@@ -41,6 +42,7 @@ interface StorageUpdateModalProps {
 export function StorageUpdateModal({
   username,
   returnPath = "/",
+  enabled = true,
   alreadyLinkedFolder,
   alreadyConnectedDrive,
   onLinkedFolder,
@@ -55,7 +57,7 @@ export function StorageUpdateModal({
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
   useEffect(() => {
-    if (typeof window === "undefined") return;
+    if (typeof window === "undefined" || !enabled) return;
     const pcOk = isPcFolderSyncSupported();
     setPcSupported(pcOk);
     if (!pcOk) {
@@ -74,7 +76,7 @@ export function StorageUpdateModal({
     } catch {
       // Ignore storage errors
     }
-  }, [alreadyConnectedDrive, alreadyLinkedFolder]);
+  }, [alreadyConnectedDrive, alreadyLinkedFolder, enabled]);
 
   const chooseBrowserStorage = () => {
     saveStoredStorageChoice("browser");

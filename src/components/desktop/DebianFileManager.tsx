@@ -2,6 +2,7 @@
 
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
+  AlertTriangle,
   ChevronLeft,
   ChevronRight,
   Download,
@@ -51,6 +52,9 @@ interface DebianFileManagerProps {
   onDeletePath: (targetPath: string, permanent: boolean) => Promise<boolean>;
   onOpenInTerminal: (dirPath: string) => void;
   onSyncFromTerminal: () => Promise<void>;
+  storageWriteLocked?: boolean;
+  storageLockMessage?: string | null;
+  onOpenStorageRecovery?: () => void;
 }
 
 function formatSize(bytes: number): string {
@@ -80,6 +84,9 @@ export function DebianFileManager({
   onDeletePath,
   onOpenInTerminal,
   onSyncFromTerminal,
+  storageWriteLocked = false,
+  storageLockMessage = null,
+  onOpenStorageRecovery,
 }: DebianFileManagerProps) {
   const homeDir = `/home/${username}`;
   const trashDir = `${homeDir}/.local/share/Trash/files`;
@@ -258,6 +265,12 @@ export function DebianFileManager({
   const handleConfirmPrompt = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!promptMode) return;
+    if (storageWriteLocked) {
+      setPromptMode(null);
+      showNotice("Stockage plein : écriture bloquée (changez de stockage ou libérez de l'espace)");
+      onOpenStorageRecovery?.();
+      return;
+    }
     const trimmed = promptValue.trim();
     if (!trimmed || trimmed.includes("/")) return;
 
@@ -317,6 +330,11 @@ export function DebianFileManager({
 
   const handleSaveEditor = async () => {
     if (!editorFile) return;
+    if (storageWriteLocked) {
+      showNotice("Stockage plein : impossible d'enregistrer ce fichier");
+      onOpenStorageRecovery?.();
+      return;
+    }
     setEditorFile((prev) => (prev ? { ...prev, saving: true } : null));
     const ok = await onWriteFile(editorFile.entry.path, editorFile.content);
     setEditorFile((prev) =>
@@ -485,23 +503,41 @@ export function DebianFileManager({
           <div className="flex items-center gap-1 shrink-0">
             <button
               type="button"
+              disabled={storageWriteLocked}
               onClick={() => {
+                if (storageWriteLocked) {
+                  onOpenStorageRecovery?.();
+                  return;
+                }
                 setPromptValue("");
                 setPromptMode({ kind: "mkdir", initialValue: "" });
               }}
-              className="p-1.5 rounded-md hover:bg-white/10 text-neutral-200 transition-colors cursor-pointer"
-              title="Nouveau dossier"
+              className="p-1.5 rounded-md hover:bg-white/10 disabled:opacity-35 text-neutral-200 transition-colors cursor-pointer disabled:cursor-not-allowed"
+              title={
+                storageWriteLocked
+                  ? "Stockage plein : création bloquée"
+                  : "Nouveau dossier"
+              }
             >
               <FolderPlus className="w-4 h-4" />
             </button>
             <button
               type="button"
+              disabled={storageWriteLocked}
               onClick={() => {
+                if (storageWriteLocked) {
+                  onOpenStorageRecovery?.();
+                  return;
+                }
                 setPromptValue("");
                 setPromptMode({ kind: "touch", initialValue: "" });
               }}
-              className="p-1.5 rounded-md hover:bg-white/10 text-neutral-200 transition-colors cursor-pointer"
-              title="Nouveau fichier"
+              className="p-1.5 rounded-md hover:bg-white/10 disabled:opacity-35 text-neutral-200 transition-colors cursor-pointer disabled:cursor-not-allowed"
+              title={
+                storageWriteLocked
+                  ? "Stockage plein : création bloquée"
+                  : "Nouveau fichier"
+              }
             >
               <FilePlus2 className="w-4 h-4" />
             </button>
@@ -548,6 +584,28 @@ export function DebianFileManager({
             </button>
           </div>
         </div>
+
+        {/* Bandeau lecture seule si stockage plein */}
+        {storageWriteLocked && (
+          <div className="px-3 py-2 bg-red-500/15 border-b border-red-500/35 text-red-200 flex items-center justify-between gap-2 text-xs">
+            <span className="flex items-center gap-1.5 truncate">
+              <AlertTriangle className="w-3.5 h-3.5 text-red-400 shrink-0" />
+              <span className="truncate">
+                {storageLockMessage ||
+                  "Stockage plein — lecture seule (création et modification bloquées)."}
+              </span>
+            </span>
+            {onOpenStorageRecovery && (
+              <button
+                type="button"
+                onClick={onOpenStorageRecovery}
+                className="shrink-0 px-2.5 py-1 rounded-md bg-red-500 hover:bg-red-400 text-white text-[11px] font-bold cursor-pointer"
+              >
+                Résoudre
+              </button>
+            )}
+          </div>
+        )}
 
         {/* Formulaire inline Nouveau dossier / Nouveau fichier / Renommer */}
         {promptMode && (
@@ -611,8 +669,17 @@ export function DebianFileManager({
                   <button
                     type="button"
                     onClick={() => void handleSaveEditor()}
-                    disabled={editorFile.saving || !editorFile.dirty}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-xs font-semibold text-slate-950 cursor-pointer"
+                    disabled={
+                      storageWriteLocked ||
+                      editorFile.saving ||
+                      !editorFile.dirty
+                    }
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-500 hover:bg-emerald-400 disabled:opacity-40 text-xs font-semibold text-slate-950 cursor-pointer disabled:cursor-not-allowed"
+                    title={
+                      storageWriteLocked
+                        ? "Stockage plein : enregistrement bloqué"
+                        : "Enregistrer dans Debian"
+                    }
                   >
                     {editorFile.saving ? (
                       <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -776,7 +843,12 @@ export function DebianFileManager({
                 )}
                 <button
                   type="button"
+                  disabled={storageWriteLocked}
                   onClick={() => {
+                    if (storageWriteLocked) {
+                      onOpenStorageRecovery?.();
+                      return;
+                    }
                     setPromptValue(selectedEntry.name);
                     setPromptMode({
                       kind: "rename",
@@ -784,7 +856,12 @@ export function DebianFileManager({
                       target: selectedEntry,
                     });
                   }}
-                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white/10 hover:bg-white/15 text-neutral-200 cursor-pointer"
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white/10 hover:bg-white/15 disabled:opacity-35 text-neutral-200 cursor-pointer disabled:cursor-not-allowed"
+                  title={
+                    storageWriteLocked
+                      ? "Stockage plein : renommage bloqué"
+                      : "Renommer"
+                  }
                 >
                   <Pencil className="w-3 h-3" />
                   Renommer
