@@ -999,11 +999,22 @@ export function LandingPageClient() {
                 <ArrowRight className="w-4 h-4" />
               </button>
 
-              {driveState && !driveState.needsReconnect && (
-                <p className="flex items-center gap-1.5 text-[11px] font-medium text-sky-500 bg-sky-500/10 border border-sky-500/30 rounded-lg px-3 py-2">
-                  <Cloud className="w-3.5 h-3.5 shrink-0" />
-                  Google Drive connecté ({driveState.email || "compte actif"}) —
-                  vos fichiers seront restaurés automatiquement.
+              {selectedStorageMode === "google-drive" &&
+                driveState &&
+                !driveState.needsReconnect && (
+                  <p className="flex items-center gap-1.5 text-[11px] font-medium text-sky-500 bg-sky-500/10 border border-sky-500/30 rounded-lg px-3 py-2">
+                    <Cloud className="w-3.5 h-3.5 shrink-0" />
+                    Google Drive actif ({driveState.email || "compte vérifié"}) —
+                    sauvegarde et restauration automatiques sur votre Drive.
+                  </p>
+                )}
+
+              {selectedStorageMode === "pc-folder" && linkedPcFolder && (
+                <p className="flex items-center gap-1.5 text-[11px] font-medium text-emerald-500 bg-emerald-500/10 border border-emerald-500/30 rounded-lg px-3 py-2">
+                  <FolderCheck className="w-3.5 h-3.5 shrink-0" />
+                  Disque PC actif ({linkedPcFolder.parentName}/
+                  {getWorkspaceFolderName(username || DEFAULT_CREDENTIALS.username)}) —
+                  sauvegarde automatique sur votre ordinateur uniquement.
                 </p>
               )}
 

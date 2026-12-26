@@ -56,6 +56,7 @@ import {
 import { V86DebianController } from "@/lib/vm/v86-controller";
 import {
   loadLaunchIntent,
+  loadStoredStorageChoice,
   saveLaunchIntent,
   saveStoredStorageChoice,
   saveUserPreferences,
@@ -72,6 +73,7 @@ import type {
   HotUpdateResult,
   NetworkRelayType,
   StorageAlertState,
+  StoragePreferenceMode,
   TerminalGeometry,
   VMBootMedia,
   VMLifecycleStatus,
@@ -166,6 +168,14 @@ export default function TerminalWorkspaceClient() {
   const [storageAlert, setStorageAlert] = useState<StorageAlertState | null>(
     null
   );
+  const [activeStorageMode, setActiveStorageMode] =
+    useState<StoragePreferenceMode>(
+      () => initialIntent.storageMode ?? loadStoredStorageChoice() ?? "browser"
+    );
+  const activeStorageModeRef = useRef<StoragePreferenceMode>(activeStorageMode);
+  useEffect(() => {
+    activeStorageModeRef.current = activeStorageMode;
+  }, [activeStorageMode]);
   const [browserUsageBytes, setBrowserUsageBytes] = useState(0);
   const [browserQuotaBytes, setBrowserQuotaBytes] = useState(0);
   const [viewportHeight, setViewportHeight] = useState<number | null>(null);
@@ -236,8 +246,10 @@ export default function TerminalWorkspaceClient() {
   }, [refreshStorageQuotas, settingsOpen]);
 
   // Synchronise automatiquement vers Google Drive dès que la connexion Internet revient
+  // UNIQUEMENT si l'utilisateur a choisi le mode Google Drive
   useEffect(() => {
     const onBackOnline = async () => {
+      if (activeStorageModeRef.current !== "google-drive") return;
       const currentDrive = loadGoogleDriveState();
       if (!currentDrive || currentDrive.needsReconnect) return;
       const savedHome = await opfsStorage.loadUserHomeArchive();
@@ -679,7 +691,7 @@ export default function TerminalWorkspaceClient() {
               savedHome.metadata.username === effectiveCredentials.username)
           ) {
             homeArchiveBuffer = savedHome.buffer;
-          } else {
+          } else if (activeStorageModeRef.current === "google-drive") {
             const currentDrive = loadGoogleDriveState();
             if (currentDrive && !currentDrive.needsReconnect) {
               setStatusDetail("Restauration de vos fichiers depuis Google Drive...");
@@ -794,6 +806,7 @@ export default function TerminalWorkspaceClient() {
             saveLaunchIntent({
               credentials,
               resumeSavedSession: true,
+              storageMode: activeStorageModeRef.current,
             });
             setLastSavedAt(meta.updatedAt);
           } catch (stateErr) {
@@ -812,14 +825,16 @@ export default function TerminalWorkspaceClient() {
           }
         }
 
-        // 3 & 4. Synchronisations 100% AUTOMATIQUES en parallèle (Google Drive + Dossier PC)
-        // Réutilise l'archive `.tar.gz` déjà générée (décompression native JS ~2 ms, zéro double `tar` dans Debian)
+        // 3 & 4. Synchronisation STRICTEMENT sur le mode de stockage choisi par l'utilisateur
+        // (Google Drive UNIQUEMENT si mode "google-drive" ; Disque PC UNIQUEMENT si mode "pc-folder")
+        const chosenMode = activeStorageModeRef.current;
         const currentDrive = loadGoogleDriveState();
         let syncedToDrive = false;
         let syncedToPc = false;
         const syncJobs: Promise<void>[] = [];
 
         if (
+          chosenMode === "google-drive" &&
           homeArchive &&
           homeArchive.byteLength > 0 &&
           currentDrive &&
@@ -870,7 +885,11 @@ export default function TerminalWorkspaceClient() {
           );
         }
 
-        if (linkedPcFolder?.granted && !pcSyncInFlightRef.current) {
+        if (
+          chosenMode === "pc-folder" &&
+          linkedPcFolder?.granted &&
+          !pcSyncInFlightRef.current
+        ) {
           syncJobs.push(
             (async () => {
               pcSyncInFlightRef.current = true;
@@ -1093,6 +1112,7 @@ export default function TerminalWorkspaceClient() {
       return;
     }
     if (
+      activeStorageMode === "pc-folder" &&
       !didInitialPcRestoreRef.current &&
       linkedPcFolder?.granted &&
       !bootMediaRef.current?.isSavedUserSession
@@ -1100,7 +1120,7 @@ export default function TerminalWorkspaceClient() {
       didInitialPcRestoreRef.current = true;
       void hydrateAndSyncPcFolder(linkedPcFolder, false);
     }
-  }, [hydrateAndSyncPcFolder, linkedPcFolder, status]);
+  }, [activeStorageMode, hydrateAndSyncPcFolder, linkedPcFolder, status]);
 
   // Liaison automatique d'un dossier réel du PC : confirmation instantanée, synchro fluide en arrière-plan
   const handleLinkPcFolder = useCallback(async () => {
@@ -1110,6 +1130,7 @@ export default function TerminalWorkspaceClient() {
       const info = await pickAndLinkPcFolder(credentials.username);
       if (!info) return;
       saveStoredStorageChoice("pc-folder");
+      setActiveStorageMode("pc-folder");
       setLinkedPcFolder(info);
       const instantMsg = `Dossier ${info.parentName}/${info.workspaceFolderName} lié · synchronisation en cours...`;
       setPcSyncFeedback(instantMsg);
@@ -1125,26 +1146,30 @@ export default function TerminalWorkspaceClient() {
     }
   }, [credentials.username, flashFeedback, hydrateAndSyncPcFolder]);
 
-  // Réactive en 1 clic la permission du dossier PC après redémarrage du navigateur (non-bloquant)
+  // Réactive ou bascule en 1 clic vers le dossier PC déjà lié
   const handleReactivatePcFolder = useCallback(async () => {
     if (!linkedPcFolder) return;
     setPcSyncBusy(true);
     setPcSyncFeedback(null);
     try {
-      const granted = await ensurePcFolderPermission(
-        linkedPcFolder.parentHandle,
-        "readwrite",
-        true
-      );
+      const granted = linkedPcFolder.granted
+        ? true
+        : await ensurePcFolderPermission(
+            linkedPcFolder.parentHandle,
+            "readwrite",
+            true
+          );
       if (!granted) {
         setPcSyncFeedback("Autorisation refusée par le navigateur.");
         return;
       }
       const activeInfo: LinkedPcFolderInfo = { ...linkedPcFolder, granted: true };
+      saveStoredStorageChoice("pc-folder");
+      setActiveStorageMode("pc-folder");
       setLinkedPcFolder(activeInfo);
-      const instantMsg = `Dossier PC ${activeInfo.workspaceFolderName} reconnecté · synchronisation en cours...`;
+      const instantMsg = `Disque PC ${activeInfo.workspaceFolderName} activé · synchronisation en cours...`;
       setPcSyncFeedback(instantMsg);
-      flashFeedback(`Dossier ${activeInfo.workspaceFolderName} reconnecté`);
+      flashFeedback(`Stockage basculé sur ${activeInfo.workspaceFolderName}`);
       void hydrateAndSyncPcFolder(activeInfo, true);
     } finally {
       setPcSyncBusy(false);
@@ -1224,6 +1249,19 @@ export default function TerminalWorkspaceClient() {
   }, [status, syncAfterDriveConnected]);
 
   const handleConnectDrive = useCallback(async () => {
+    // Si Google Drive est déjà connecté, bascule simplement dessus en 1 clic sans redemander OAuth
+    const existing = loadGoogleDriveState();
+    if (existing && !existing.needsReconnect) {
+      saveStoredStorageChoice("google-drive");
+      setActiveStorageMode("google-drive");
+      setDriveState(existing);
+      const msg = `Stockage basculé sur Google Drive (${existing.email || "compte actif"})`;
+      setDriveFeedback(msg);
+      flashFeedback(msg);
+      void syncAfterDriveConnected(existing);
+      return;
+    }
+
     setDriveBusy(true);
     setDriveFeedback(null);
     try {
@@ -1236,6 +1274,7 @@ export default function TerminalWorkspaceClient() {
         return;
       }
       saveStoredStorageChoice("google-drive");
+      setActiveStorageMode("google-drive");
       setDriveState(res.connection);
       const msg = `Google Drive connecté (${res.connection.email || "compte vérifié"}) · synchro auto active`;
       setDriveFeedback(msg);
@@ -1249,6 +1288,10 @@ export default function TerminalWorkspaceClient() {
   const handleDisconnectDrive = useCallback(() => {
     disconnectGoogleDrive();
     setDriveState(null);
+    if (activeStorageModeRef.current === "google-drive") {
+      saveStoredStorageChoice("browser");
+      setActiveStorageMode("browser");
+    }
     setDriveFeedback("Google Drive déconnecté (sauvegarde locale conservée).");
     flashFeedback("Google Drive déconnecté");
   }, [flashFeedback]);
@@ -1256,22 +1299,23 @@ export default function TerminalWorkspaceClient() {
   const handleUnlinkPcFolder = useCallback(async () => {
     await unlinkPcFolder();
     setLinkedPcFolder(null);
+    if (activeStorageModeRef.current === "pc-folder") {
+      saveStoredStorageChoice("browser");
+      setActiveStorageMode("browser");
+    }
     setPcSyncFeedback("Dossier PC délié (sauvegarde automatique navigateur conservée).");
     flashFeedback("Dossier PC délié");
   }, [flashFeedback]);
 
   // Permet à toute session existante de basculer proprement vers le stockage navigateur uniquement
+  // (conserve la connexion Drive / le lien PC en veille pour rebasculer en 1 clic sans tout reconfigurer)
   const handleSwitchToBrowserOnly = useCallback(async () => {
-    await unlinkPcFolder();
-    disconnectGoogleDrive();
     saveStoredStorageChoice("browser");
-    setLinkedPcFolder(null);
-    setDriveState(null);
-    setDriveQuota(null);
+    setActiveStorageMode("browser");
     setStorageAlert(null);
     setPcSyncFeedback(null);
     setDriveFeedback(null);
-    flashFeedback("Stockage basculé sur le navigateur (~2 Go)");
+    flashFeedback("Stockage basculé sur le navigateur (~2 Go) uniquement");
     void refreshStorageQuotas();
   }, [flashFeedback, refreshStorageQuotas]);
 
@@ -2249,6 +2293,7 @@ export default function TerminalWorkspaceClient() {
         onHotUpdatePasswords={handleHotUpdatePasswords}
         onSaveRelayConfig={handleSaveRelayConfig}
         onSaveSession={() => handleSaveSession(false)}
+        activeStorageMode={activeStorageMode}
         driveConfigured={driveConfigured}
         driveEmail={driveState?.email ?? null}
         driveNeedsReconnect={Boolean(driveState?.needsReconnect)}
@@ -2287,10 +2332,14 @@ export default function TerminalWorkspaceClient() {
         alreadyLinkedFolder={linkedPcFolder}
         alreadyConnectedDrive={driveState}
         onLinkedFolder={(info) => {
+          saveStoredStorageChoice("pc-folder");
+          setActiveStorageMode("pc-folder");
           setLinkedPcFolder(info);
           void hydrateAndSyncPcFolder(info, true);
         }}
         onConnectedDrive={(conn) => {
+          saveStoredStorageChoice("google-drive");
+          setActiveStorageMode("google-drive");
           void syncAfterDriveConnected(conn);
         }}
       />

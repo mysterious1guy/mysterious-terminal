@@ -42,6 +42,7 @@ import type {
   HotUpdateResult,
   NetworkRelayType,
   StorageAlertState,
+  StoragePreferenceMode,
   VMLifecycleStatus,
 } from "@/types/vm";
 import type { DriveQuotaInfo } from "@/lib/storage/google-drive-sync";
@@ -81,6 +82,7 @@ interface SettingsDrawerProps {
     restartNow: boolean
   ) => void;
   onSaveSession: () => Promise<void>;
+  activeStorageMode: StoragePreferenceMode;
   driveConfigured: boolean;
   driveEmail: string | null;
   driveNeedsReconnect: boolean;
@@ -129,6 +131,7 @@ export function SettingsDrawer({
   onHotUpdatePasswords,
   onSaveRelayConfig,
   onSaveSession,
+  activeStorageMode,
   driveConfigured,
   driveEmail,
   driveNeedsReconnect,
@@ -658,9 +661,15 @@ export function SettingsDrawer({
                     <Cloud className="w-3.5 h-3.5 text-sky-500 shrink-0" />
                     Google Drive (PC &amp; Mobile)
                   </span>
-                  {driveEmail && !driveNeedsReconnect ? (
+                  {activeStorageMode === "google-drive" &&
+                  driveEmail &&
+                  !driveNeedsReconnect ? (
                     <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-500">
                       Actif
+                    </span>
+                  ) : driveEmail && !driveNeedsReconnect ? (
+                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-neutral-500/15 text-[var(--text-muted)]">
+                      En veille
                     </span>
                   ) : !driveConfigured ? (
                     <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-500">
@@ -695,23 +704,35 @@ export function SettingsDrawer({
                         Déconnecter
                       </button>
                     </div>
-                    <p className="text-[11px] text-[var(--text-muted)]">
-                      Dossier <code className="font-terminal">SIMPLE VM</code>
-                      {driveLastSyncedAt
-                        ? ` · synchronisé à ${new Date(
-                            driveLastSyncedAt
-                          ).toLocaleTimeString("fr-FR", {
-                            hour: "2-digit",
-                            minute: "2-digit",
-                          })}`
-                        : " · synchro auto active"}
-                      {driveQuota
-                        ? driveQuota.limitBytes > 0 &&
-                          driveQuota.percentUsed !== null
-                          ? ` · ${formatStorageSize(driveQuota.usageBytes)} / ${formatStorageSize(driveQuota.limitBytes)} (${driveQuota.percentUsed}%)`
-                          : ` · ${formatStorageSize(driveQuota.usageBytes)} utilisés`
-                        : ""}
-                    </p>
+                    {activeStorageMode === "google-drive" ? (
+                      <p className="text-[11px] text-[var(--text-muted)]">
+                        Dossier <code className="font-terminal">SIMPLE VM</code>
+                        {driveLastSyncedAt
+                          ? ` · synchronisé à ${new Date(
+                              driveLastSyncedAt
+                            ).toLocaleTimeString("fr-FR", {
+                              hour: "2-digit",
+                              minute: "2-digit",
+                            })}`
+                          : " · synchro auto active"}
+                        {driveQuota
+                          ? driveQuota.limitBytes > 0 &&
+                            driveQuota.percentUsed !== null
+                            ? ` · ${formatStorageSize(driveQuota.usageBytes)} / ${formatStorageSize(driveQuota.limitBytes)} (${driveQuota.percentUsed}%)`
+                            : ` · ${formatStorageSize(driveQuota.usageBytes)} utilisés`
+                          : ""}
+                      </p>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => void onConnectDrive()}
+                        disabled={driveBusy}
+                        className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-sky-600 hover:bg-sky-500 disabled:opacity-50 text-white px-3 py-2 text-xs font-bold transition-colors cursor-pointer"
+                      >
+                        <Cloud className="w-3.5 h-3.5" />
+                        Activer Google Drive pour cette session
+                      </button>
+                    )}
                     {driveQuota &&
                       driveQuota.percentUsed !== null &&
                       driveQuota.percentUsed >= 90 && (
@@ -753,9 +774,15 @@ export function SettingsDrawer({
                     <FolderCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
                     Disque de l&apos;ordinateur
                   </span>
-                  {linkedPcFolderLabel && linkedPcFolderGranted ? (
+                  {activeStorageMode === "pc-folder" &&
+                  linkedPcFolderLabel &&
+                  linkedPcFolderGranted ? (
                     <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-500">
                       Actif
+                    </span>
+                  ) : linkedPcFolderLabel && pcSyncSupported ? (
+                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-neutral-500/15 text-[var(--text-muted)]">
+                      En veille
                     </span>
                   ) : !pcSyncSupported ? (
                     <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-500">
@@ -800,10 +827,11 @@ export function SettingsDrawer({
                         </button>
                       </div>
                     </div>
-                    {linkedPcFolderGranted ? (
+                    {activeStorageMode === "pc-folder" &&
+                    linkedPcFolderGranted ? (
                       <p className="text-[11px] text-[var(--text-muted)]">
                         Enregistrement direct et rechargement automatiques actifs
-                        sur votre disque dur.
+                        sur votre disque dur uniquement.
                       </p>
                     ) : (
                       <button
@@ -817,7 +845,9 @@ export function SettingsDrawer({
                         ) : (
                           <FolderCheck className="w-3.5 h-3.5" />
                         )}
-                        Réactiver l&apos;accès automatique au dossier PC
+                        {linkedPcFolderGranted
+                          ? "Activer ce dossier PC pour cette session"
+                          : "Réactiver l'accès automatique au dossier PC"}
                       </button>
                     )}
                   </>
@@ -852,9 +882,7 @@ export function SettingsDrawer({
                     Stockage du navigateur (~2 Go)
                   </span>
                   <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-500">
-                    {linkedPcFolderGranted || (driveEmail && !driveNeedsReconnect)
-                      ? "Secours local"
-                      : "Actif"}
+                    {activeStorageMode === "browser" ? "Actif" : "Secours local"}
                   </span>
                 </div>
                 <p className="text-[11px] text-[var(--text-muted)]">
@@ -868,14 +896,14 @@ export function SettingsDrawer({
                     : ""}
                   .
                 </p>
-                {(linkedPcFolderLabel || (driveEmail && !driveNeedsReconnect)) && (
+                {activeStorageMode !== "browser" && (
                   <button
                     type="button"
                     onClick={() => void onSwitchToBrowserOnly()}
                     disabled={pcSyncBusy || driveBusy}
                     className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-primary)] hover:border-[var(--border-strong)] px-3 py-1.5 text-[11px] font-semibold text-[var(--text-secondary)] transition-colors cursor-pointer"
                   >
-                    Revenir au stockage navigateur uniquement (sans supprimer vos fichiers externes)
+                    Basculer sur le navigateur uniquement (~2 Go)
                   </button>
                 )}
               </div>
