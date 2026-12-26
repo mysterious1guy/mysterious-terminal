@@ -1309,7 +1309,12 @@ export function LandingPageClient() {
                     type="button"
                     disabled={storagePickerBusy !== null}
                     onClick={() => void handleSelectStorageOption("google-drive")}
-                    className={`rounded-xl border p-2.5 text-left transition-all cursor-pointer space-y-1 ${
+                    title={
+                      driveState && !driveState.needsReconnect && driveState.email
+                        ? `Google Drive : ${driveState.email}`
+                        : undefined
+                    }
+                    className={`min-w-0 overflow-hidden rounded-xl border p-2.5 text-left transition-all cursor-pointer space-y-1 ${
                       selectedStorageMode === "google-drive"
                         ? "border-sky-500 bg-sky-500/10 ring-1 ring-sky-500/40"
                         : driveConfigured
@@ -1317,20 +1322,20 @@ export function LandingPageClient() {
                           : "border-[var(--border-subtle)] bg-[var(--bg-primary)]/60 opacity-75 hover:opacity-100"
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-1">
-                      <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[var(--text-primary)]">
+                    <div className="flex items-center justify-between gap-1 min-w-0">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[var(--text-primary)] truncate">
                         {storagePickerBusy === "google-drive" ? (
                           <Loader2 className="w-3.5 h-3.5 text-sky-500 animate-spin shrink-0" />
                         ) : (
                           <Cloud className="w-3.5 h-3.5 text-sky-500 shrink-0" />
                         )}
-                        Google Drive
+                        <span className="truncate">Google Drive</span>
                       </span>
                       {selectedStorageMode === "google-drive" && (
                         <CheckCircle2 className="w-3.5 h-3.5 text-sky-500 shrink-0" />
                       )}
                     </div>
-                    <p className="text-[10px] leading-snug text-[var(--text-muted)]">
+                    <p className="text-[10px] leading-snug text-[var(--text-muted)] truncate">
                       {!driveConfigured
                         ? "En attente clé OAuth Google"
                         : driveState && !driveState.needsReconnect
@@ -1346,7 +1351,7 @@ export function LandingPageClient() {
                     type="button"
                     disabled={storagePickerBusy !== null}
                     onClick={() => void handleSelectStorageOption("pc-folder")}
-                    className={`rounded-xl border p-2.5 text-left transition-all cursor-pointer space-y-1 ${
+                    className={`min-w-0 overflow-hidden rounded-xl border p-2.5 text-left transition-all cursor-pointer space-y-1 ${
                       selectedStorageMode === "pc-folder"
                         ? "border-emerald-500 bg-emerald-500/10 ring-1 ring-emerald-500/40"
                         : pcSyncSupported
@@ -1354,8 +1359,8 @@ export function LandingPageClient() {
                           : "border-[var(--border-subtle)] bg-[var(--bg-primary)]/60 opacity-75 hover:opacity-100"
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-1">
-                      <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[var(--text-primary)]">
+                    <div className="flex items-center justify-between gap-1 min-w-0">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[var(--text-primary)] truncate">
                         {storagePickerBusy === "pc-folder" ? (
                           <Loader2 className="w-3.5 h-3.5 text-emerald-500 animate-spin shrink-0" />
                         ) : linkedPcFolder ? (
@@ -1363,7 +1368,7 @@ export function LandingPageClient() {
                         ) : (
                           <FolderPlus className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
                         )}
-                        Disque PC
+                        <span className="truncate">Disque PC</span>
                       </span>
                       {selectedStorageMode === "pc-folder" && (
                         <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
@@ -1389,22 +1394,22 @@ export function LandingPageClient() {
                     type="button"
                     disabled={storagePickerBusy !== null}
                     onClick={() => void handleSelectStorageOption("browser")}
-                    className={`rounded-xl border p-2.5 text-left transition-all cursor-pointer space-y-1 ${
+                    className={`min-w-0 overflow-hidden rounded-xl border p-2.5 text-left transition-all cursor-pointer space-y-1 ${
                       selectedStorageMode === "browser"
                         ? "border-[var(--accent-primary)] bg-[var(--accent-primary)]/10 ring-1 ring-[var(--accent-primary)]/40"
                         : "border-[var(--border-subtle)] bg-[var(--bg-primary)] hover:border-[var(--border-strong)]"
                     }`}
                   >
-                    <div className="flex items-center justify-between gap-1">
-                      <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[var(--text-primary)]">
+                    <div className="flex items-center justify-between gap-1 min-w-0">
+                      <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[var(--text-primary)] truncate">
                         <ShieldCheck className="w-3.5 h-3.5 text-[var(--accent-primary)] shrink-0" />
-                        Navigateur
+                        <span className="truncate">Navigateur</span>
                       </span>
                       {selectedStorageMode === "browser" && (
                         <CheckCircle2 className="w-3.5 h-3.5 text-[var(--accent-primary)] shrink-0" />
                       )}
                     </div>
-                    <p className="text-[10px] leading-snug text-[var(--text-muted)]">
+                    <p className="text-[10px] leading-snug text-[var(--text-muted)] truncate">
                       ~2 Go · Sans config
                     </p>
                   </button>
