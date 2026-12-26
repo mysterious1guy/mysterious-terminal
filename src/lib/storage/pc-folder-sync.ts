@@ -325,6 +325,22 @@ export async function getLinkedPcFolder(
   const parentHandle = await loadDirHandle();
   if (!parentHandle) return null;
   const granted = await ensurePcFolderPermission(parentHandle, "readwrite", false);
+  // Si le dossier parent lui-même a été supprimé sur le disque, on purge automatiquement le lien mort
+  if (granted) {
+    try {
+      const iterable = parentHandle as FileSystemDirectoryHandle & {
+        keys?: () => AsyncIterableIterator<string>;
+      };
+      if (typeof iterable.keys === "function") {
+        await iterable.keys().next();
+      }
+    } catch (err) {
+      if (err instanceof DOMException && err.name === "NotFoundError") {
+        await unlinkPcFolder();
+        return null;
+      }
+    }
+  }
   return {
     parentName: parentHandle.name,
     workspaceFolderName: getWorkspaceFolderName(username),

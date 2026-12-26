@@ -32,6 +32,16 @@ export function saveStoredStorageChoice(mode: StoragePreferenceMode): void {
   }
 }
 
+export function clearStoredStorageChoice(): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.removeItem(STORAGE_CHOICE_KEY);
+    window.sessionStorage.removeItem(LAUNCH_INTENT_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export interface StoredUserPreferences {
   sessionName: string;
   username: string;

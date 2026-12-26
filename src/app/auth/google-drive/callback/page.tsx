@@ -8,6 +8,7 @@ import {
   publishAuthCallbackResult,
   readPendingPkce,
 } from "@/lib/storage/google-drive-sync";
+import { broadcastAppSync } from "@/lib/storage/tab-sync";
 
 export default function GoogleDriveCallbackPage() {
   const [status, setStatus] = useState<"loading" | "success" | "error">("loading");
@@ -76,6 +77,7 @@ export default function GoogleDriveCallbackPage() {
         state,
         connection: res.connection,
       });
+      broadcastAppSync("storage-changed");
 
       if (active) {
         setStatus("success");

@@ -5,6 +5,7 @@ import { useRouter } from "next/navigation";
 import {
   AlertTriangle,
   ArrowLeft,
+  Check,
   CheckCircle2,
   Download,
   FolderCheck,
@@ -14,12 +15,14 @@ import {
   MessageSquarePlus,
   Minimize2,
   Moon,
+  Pencil,
   Power,
   RotateCcw,
   Settings,
   ShieldCheck,
   Sun,
   WifiOff,
+  X,
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
@@ -37,6 +40,7 @@ import {
   getGoogleDriveQuota,
   isGoogleDriveConfigured,
   loadGoogleDriveState,
+  subscribeGoogleDriveAuthUpdates,
   uploadHomeArchiveToDrive,
   type DriveQuotaInfo,
   type GoogleDriveConnectionState,
@@ -61,6 +65,7 @@ import {
 } from "@/lib/storage/tab-sync";
 import { V86DebianController } from "@/lib/vm/v86-controller";
 import {
+  clearStoredStorageChoice,
   loadLaunchIntent,
   loadStoredStorageChoice,
   saveLaunchIntent,
@@ -142,6 +147,8 @@ export default function TerminalWorkspaceClient() {
   const [sessionName, setSessionName] = useState<string>(
     () => initialIntent.sessionName?.trim() || "Ma session Debian"
   );
+  const [editingTopSessionName, setEditingTopSessionName] = useState(false);
+  const [draftTopSessionName, setDraftTopSessionName] = useState("");
   const [credentials, setCredentials] = useState(initialIntent.credentials);
   const [status, setStatus] = useState<VMLifecycleStatus>("idle");
   const [statusDetail, setStatusDetail] = useState(
@@ -251,6 +258,23 @@ export default function TerminalWorkspaceClient() {
     setDriveConfigured(isGoogleDriveConfigured());
     setDriveState(loadGoogleDriveState());
     void refreshStorageQuotas();
+
+    const unsubDrive = subscribeGoogleDriveAuthUpdates((conn) => {
+      setDriveState(conn);
+      setDriveQuota(null);
+      if (conn && !conn.needsReconnect) {
+        if (activeStorageModeRef.current === "google-drive") {
+          void opfsStorage.patchSavedSessionMetadata({
+            storageMode: "google-drive",
+            storageLabel: conn.email || "Google Drive",
+          });
+        }
+        void refreshStorageQuotas();
+      }
+    });
+    return () => {
+      unsubDrive();
+    };
   }, [credentials.username, refreshStorageQuotas]);
 
   // Rafraîchit les quotas quand on ouvre le tiroir Paramètres
@@ -1393,10 +1417,21 @@ export default function TerminalWorkspaceClient() {
       }
 
       setDriveBusy(true);
-      setDriveFeedback(null);
+      setDriveFeedback(
+        forceAccountSwitch
+          ? "Sélectionnez le nouveau compte Google dans la fenêtre ouverte..."
+          : "Choisissez votre compte Google dans la fenêtre ouverte..."
+      );
+      if (forceAccountSwitch) {
+        setDriveQuota(null);
+      }
       try {
         const res = await connectGoogleDrive("/terminal");
-        if (res.redirected || res.cancelled) return;
+        if (res.redirected) return;
+        if (res.cancelled) {
+          setDriveFeedback(null);
+          return;
+        }
         if (!res.ok || !res.connection) {
           setDriveFeedback(
             res.error || "Impossible de connecter Google Drive."
@@ -1406,6 +1441,7 @@ export default function TerminalWorkspaceClient() {
         saveStoredStorageChoice("google-drive");
         setActiveStorageMode("google-drive");
         setDriveState(res.connection);
+        setDriveQuota(null);
         setStorageAlert(null);
         await applyStorageLockState(false);
         void opfsStorage.patchSavedSessionMetadata({
@@ -1413,15 +1449,18 @@ export default function TerminalWorkspaceClient() {
           storageLabel: res.connection.email || "Google Drive",
         });
         broadcastAppSync("storage-changed");
-        const msg = `Google Drive connecté (${res.connection.email || "compte vérifié"}) · synchro auto active`;
+        const msg = forceAccountSwitch
+          ? `Compte Google Drive changé : ${res.connection.email || "compte vérifié"}`
+          : `Google Drive connecté (${res.connection.email || "compte vérifié"}) · synchro auto active`;
         setDriveFeedback(msg);
         flashFeedback(msg);
+        void refreshStorageQuotas();
         void syncAfterDriveConnected(res.connection);
       } finally {
         setDriveBusy(false);
       }
     },
-    [applyStorageLockState, flashFeedback, syncAfterDriveConnected]
+    [applyStorageLockState, flashFeedback, refreshStorageQuotas, syncAfterDriveConnected]
   );
 
   const handleUpdateSessionName = useCallback(
@@ -1668,9 +1707,17 @@ export default function TerminalWorkspaceClient() {
     }) => {
       if (options.deletePcFolder) {
         await deleteWorkspaceSubdirOnPc(credentials.username);
+        await unlinkPcFolder();
+        setLinkedPcFolder(null);
+        if (activeStorageModeRef.current === "pc-folder") {
+          saveStoredStorageChoice("browser");
+          setActiveStorageMode("browser");
+        }
       }
       if (options.deleteDriveBackup) {
         await deleteHomeArchiveFromDrive(credentials.username);
+        setDriveState(loadGoogleDriveState());
+        setDriveQuota(null);
       }
       await Promise.all([
         opfsStorage.clearSavedSession(),
@@ -1682,6 +1729,7 @@ export default function TerminalWorkspaceClient() {
       setStorageFullModalOpen(false);
       setPcSyncFeedback(null);
       setDriveFeedback(null);
+      broadcastAppSync("session-deleted");
       flashFeedback("Session réinitialisée — redémarrage propre de Debian");
 
       const effectiveImageUrl =
@@ -1712,15 +1760,22 @@ export default function TerminalWorkspaceClient() {
     }) => {
       if (options.deletePcFolder) {
         await deleteWorkspaceSubdirOnPc(credentials.username);
+        await unlinkPcFolder();
+        setLinkedPcFolder(null);
       }
       if (options.deleteDriveBackup) {
         await deleteHomeArchiveFromDrive(credentials.username);
+        setDriveState(loadGoogleDriveState());
+        setDriveQuota(null);
       }
       if (controllerRef.current) {
         await controllerRef.current.destroy();
         controllerRef.current = null;
       }
       await opfsStorage.clearAllCachedAssets();
+      clearStoredStorageChoice();
+      saveUserPreferences({ sessionName: "" });
+      setActiveStorageMode("browser");
       await refreshOfflineReadiness();
       bootMediaRef.current = null;
       setLastSavedAt(null);
@@ -1732,6 +1787,7 @@ export default function TerminalWorkspaceClient() {
       setStatus("needs-image");
       setStatusDetail("Stockage local vidé. Rechargez ou téléchargez l'image Debian.");
       setSettingsOpen(false);
+      broadcastAppSync("session-deleted");
       flashFeedback("Stockage local entièrement vidé");
     },
     [credentials.username, flashFeedback, refreshOfflineReadiness]
@@ -1899,7 +1955,7 @@ export default function TerminalWorkspaceClient() {
           <button
             type="button"
             onClick={() => void handleReturnHome()}
-            className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer shrink-0"
             title="Sauvegarder automatiquement et revenir à l'accueil"
           >
             {isSavingSession && isReturningHomeRef.current ? (
@@ -1909,6 +1965,65 @@ export default function TerminalWorkspaceClient() {
             )}
             <span className="hidden sm:inline">Accueil</span>
           </button>
+
+          <span className="text-[var(--border-strong)] select-none">/</span>
+
+          {editingTopSessionName ? (
+            <div className="flex items-center gap-1 min-w-0">
+              <input
+                type="text"
+                autoFocus
+                maxLength={48}
+                value={draftTopSessionName}
+                onChange={(e) => setDraftTopSessionName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    setEditingTopSessionName(false);
+                    void handleUpdateSessionName(draftTopSessionName);
+                  } else if (e.key === "Escape") {
+                    setEditingTopSessionName(false);
+                  }
+                }}
+                aria-label="Renommer la session Debian"
+                className="w-32 sm:w-48 rounded-md border border-[var(--accent-primary)] bg-[var(--bg-primary)] px-2 py-0.5 text-xs font-semibold focus:outline-none"
+              />
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingTopSessionName(false);
+                  void handleUpdateSessionName(draftTopSessionName);
+                }}
+                className="p-1 rounded-md bg-[var(--accent-primary)] text-[var(--accent-contrast)] hover:bg-[var(--accent-hover)] cursor-pointer"
+                title="Enregistrer le nom"
+                aria-label="Enregistrer le nom"
+              >
+                <Check className="w-3 h-3" />
+              </button>
+              <button
+                type="button"
+                onClick={() => setEditingTopSessionName(false)}
+                className="p-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-primary)] text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                title="Annuler"
+                aria-label="Annuler"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => {
+                setDraftTopSessionName(sessionName);
+                setEditingTopSessionName(true);
+              }}
+              className="inline-flex items-center gap-1.5 min-w-0 max-w-[160px] sm:max-w-[240px] rounded-md px-1.5 py-0.5 text-xs font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-elevated)] transition-colors cursor-pointer"
+              title="Cliquer pour renommer votre session Debian"
+            >
+              <span className="truncate">{sessionName}</span>
+              <Pencil className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
+            </button>
+          )}
         </div>
 
         <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">

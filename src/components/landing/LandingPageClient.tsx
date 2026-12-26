@@ -2,14 +2,18 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
+import Link from "next/link";
 import {
   ArrowRight,
+  Check,
   CheckCircle2,
   Cloud,
   Cpu,
   Download,
+  ExternalLink,
   Eye,
   EyeOff,
+  FileText,
   FolderCheck,
   FolderPlus,
   HardDrive,
@@ -18,6 +22,7 @@ import {
   Loader2,
   Lock,
   MessageSquarePlus,
+  Pencil,
   Server,
   ShieldCheck,
   Tag,
@@ -26,10 +31,12 @@ import {
   User,
   Wifi,
   WifiOff,
+  X,
 } from "lucide-react";
 import { DEFAULT_CREDENTIALS, getVMRuntimeConfig } from "@/lib/config";
 import { opfsStorage } from "@/lib/storage/opfs-storage";
 import {
+  clearStoredStorageChoice,
   loadStoredStorageChoice,
   loadUserPreferences,
   saveLaunchIntent,
@@ -49,6 +56,7 @@ import {
   deleteHomeArchiveFromDrive,
   isGoogleDriveConfigured,
   loadGoogleDriveState,
+  subscribeGoogleDriveAuthUpdates,
   type GoogleDriveConnectionState,
 } from "@/lib/storage/google-drive-sync";
 import {
@@ -58,6 +66,7 @@ import {
   getWorkspaceFolderName,
   isPcFolderSyncSupported,
   pickAndLinkPcFolder,
+  unlinkPcFolder,
   type LinkedPcFolderInfo,
   type PcFolderBlockInfo,
 } from "@/lib/storage/pc-folder-sync";
@@ -137,11 +146,13 @@ export function LandingPageClient() {
   >(null);
   const [storageHint, setStorageHint] = useState<string | null>(null);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
-  const pcPickerAbortRef = useRef<AbortController | null>(null);
+  const [editingSessionName, setEditingSessionName] = useState(false);
+  const [draftSessionName, setDraftSessionName] = useState("");
+  const storagePickerAbortRef = useRef<AbortController | null>(null);
 
   const cancelStoragePicker = () => {
-    pcPickerAbortRef.current?.abort();
-    pcPickerAbortRef.current = null;
+    storagePickerAbortRef.current?.abort();
+    storagePickerAbortRef.current = null;
     setStoragePickerBusy(null);
     setStorageHint(
       "Sélection annulée. Vous pouvez choisir Google Drive, le navigateur (~2 Go) ou réessayer."
@@ -246,6 +257,20 @@ export function LandingPageClient() {
       }
     });
 
+    const unsubDrive = subscribeGoogleDriveAuthUpdates((conn) => {
+      setDriveState(conn);
+      if (conn && !conn.needsReconnect) {
+        setStoragePickerBusy((prev) => (prev === "google-drive" ? null : prev));
+        setSelectedStorageMode((prev) => {
+          if (prev === "google-drive") {
+            saveStoredStorageChoice("google-drive");
+            return "google-drive";
+          }
+          return prev;
+        });
+      }
+    });
+
     const onVisible = () => {
       if (document.visibilityState === "visible") {
         void refreshFromSharedStorage();
@@ -255,6 +280,7 @@ export function LandingPageClient() {
 
     return () => {
       unsub();
+      unsubDrive();
       document.removeEventListener("visibilitychange", onVisible);
     };
   }, []);
@@ -266,6 +292,7 @@ export function LandingPageClient() {
 
     if (mode === "browser") {
       setSelectedStorageMode("browser");
+      saveStoredStorageChoice("browser");
       return;
     }
 
@@ -279,39 +306,46 @@ export function LandingPageClient() {
         return;
       }
       setSelectedStorageMode("pc-folder");
-      if (!linkedPcFolder) {
-        const abortCtrl = new AbortController();
-        pcPickerAbortRef.current = abortCtrl;
-        setStoragePickerBusy("pc-folder");
-        setStorageHint(
-          "Astuce : créez ou choisissez un sous-dossier (ex. Documents/SimpleVM) — le navigateur bloque la sélection directe de Documents, Bureau ou Téléchargements."
+      const currentPc =
+        linkedPcFolder ??
+        (await getLinkedPcFolder(username.trim() || DEFAULT_CREDENTIALS.username));
+      if (currentPc) {
+        setLinkedPcFolder(currentPc);
+        saveStoredStorageChoice("pc-folder");
+        return;
+      }
+      const abortCtrl = new AbortController();
+      storagePickerAbortRef.current = abortCtrl;
+      setStoragePickerBusy("pc-folder");
+      setStorageHint(
+        "Astuce : créez ou choisissez un sous-dossier (ex. Documents/SimpleVM) — le navigateur bloque la sélection directe de Documents, Bureau ou Téléchargements."
+      );
+      try {
+        const info = await pickAndLinkPcFolder(
+          username.trim() || DEFAULT_CREDENTIALS.username,
+          abortCtrl.signal
         );
-        try {
-          const info = await pickAndLinkPcFolder(
-            username.trim() || DEFAULT_CREDENTIALS.username,
-            abortCtrl.signal
-          );
-          if (info) {
-            setLinkedPcFolder(info);
-            broadcastAppSync("storage-changed");
-            setStorageHint(
-              `Dossier ${info.parentName}/${info.workspaceFolderName} prêt pour cette session.`
-            );
-          } else {
-            setStorageHint(null);
-          }
-        } catch (err) {
+        if (info) {
+          setLinkedPcFolder(info);
+          saveStoredStorageChoice("pc-folder");
+          broadcastAppSync("storage-changed");
           setStorageHint(
-            err instanceof Error
-              ? err.message
-              : "Impossible d'autoriser ce dossier sur votre PC."
+            `Dossier ${info.parentName}/${info.workspaceFolderName} prêt pour cette session.`
           );
-        } finally {
-          if (pcPickerAbortRef.current === abortCtrl) {
-            pcPickerAbortRef.current = null;
-          }
-          setStoragePickerBusy(null);
+        } else {
+          setStorageHint(null);
         }
+      } catch (err) {
+        setStorageHint(
+          err instanceof Error
+            ? err.message
+            : "Impossible d'autoriser ce dossier sur votre PC."
+        );
+      } finally {
+        if (storagePickerAbortRef.current === abortCtrl) {
+          storagePickerAbortRef.current = null;
+        }
+        setStoragePickerBusy(null);
       }
       return;
     }
@@ -323,51 +357,81 @@ export function LandingPageClient() {
         );
         return;
       }
-      const alreadySelected = selectedStorageMode === "google-drive";
+      // Toujours relire l'état le plus récent (évite toute redemande après un changement de compte)
+      const freshDrive = loadGoogleDriveState();
+      setDriveState(freshDrive);
       setSelectedStorageMode("google-drive");
-      if (!driveState || driveState.needsReconnect || alreadySelected) {
-        setStoragePickerBusy("google-drive");
-        try {
-          const res = await connectGoogleDrive("/");
-          if (res.redirected) return;
-          if (res.ok && res.connection) {
-            setDriveState(res.connection);
-            broadcastAppSync("storage-changed");
-            setStorageHint(
-              `Google Drive connecté (${res.connection.email || "compte actif"}) — sauvegarde automatique dans le dossier SIMPLE VM.`
-            );
-          } else if (!res.cancelled) {
-            setStorageHint(
-              res.error || "Impossible de connecter Google Drive."
-            );
-          }
-        } finally {
-          setStoragePickerBusy(null);
+
+      if (freshDrive && !freshDrive.needsReconnect) {
+        saveStoredStorageChoice("google-drive");
+        setStorageHint(
+          `Google Drive actif (${freshDrive.email || "compte vérifié"}) — cliquez sur « Changer de compte » ci-dessus pour utiliser un autre compte Google.`
+        );
+        return;
+      }
+
+      const abortCtrl = new AbortController();
+      storagePickerAbortRef.current = abortCtrl;
+      setStoragePickerBusy("google-drive");
+      setStorageHint(
+        "Choisissez votre compte Google dans la fenêtre qui vient de s'ouvrir, puis autorisez l'accès Google Drive..."
+      );
+      try {
+        const res = await connectGoogleDrive("/", abortCtrl.signal);
+        if (res.redirected) return;
+        if (res.ok && res.connection) {
+          setDriveState(res.connection);
+          saveStoredStorageChoice("google-drive");
+          broadcastAppSync("storage-changed");
+          setStorageHint(
+            `Google Drive connecté (${res.connection.email || "compte actif"}) — sauvegarde automatique dans le dossier SIMPLE VM.`
+          );
+        } else if (!res.cancelled) {
+          setStorageHint(
+            res.error || "Impossible de connecter Google Drive."
+          );
+        } else {
+          setStorageHint(null);
         }
+      } finally {
+        if (storagePickerAbortRef.current === abortCtrl) {
+          storagePickerAbortRef.current = null;
+        }
+        setStoragePickerBusy(null);
       }
     }
   };
 
   const handleSwitchDriveAccountForForm = async () => {
     if (!driveConfigured) return;
+    const abortCtrl = new AbortController();
+    storagePickerAbortRef.current = abortCtrl;
     setStoragePickerBusy("google-drive");
-    setStorageHint(null);
+    setStorageHint(
+      "Sélectionnez le nouveau compte Google dans la fenêtre qui vient de s'ouvrir..."
+    );
     try {
-      const res = await connectGoogleDrive("/");
+      const res = await connectGoogleDrive("/", abortCtrl.signal);
       if (res.redirected) return;
       if (res.ok && res.connection) {
         setDriveState(res.connection);
         setSelectedStorageMode("google-drive");
+        saveStoredStorageChoice("google-drive");
         broadcastAppSync("storage-changed");
         setStorageHint(
-          `Compte Google Drive changé : ${res.connection.email || "compte actif"}.`
+          `Compte Google Drive mis à jour : ${res.connection.email || "compte actif"}.`
         );
       } else if (!res.cancelled) {
         setStorageHint(
           res.error || "Impossible de changer de compte Google Drive."
         );
+      } else {
+        setStorageHint(null);
       }
     } finally {
+      if (storagePickerAbortRef.current === abortCtrl) {
+        storagePickerAbortRef.current = null;
+      }
       setStoragePickerBusy(null);
     }
   };
@@ -375,7 +439,7 @@ export function LandingPageClient() {
   const handleRepickPcFolderForForm = async () => {
     if (!pcSyncSupported) return;
     const abortCtrl = new AbortController();
-    pcPickerAbortRef.current = abortCtrl;
+    storagePickerAbortRef.current = abortCtrl;
     setStoragePickerBusy("pc-folder");
     setStorageHint(
       "Astuce : créez ou choisissez un sous-dossier (ex. Documents/SimpleVM) — le navigateur bloque la sélection directe de Documents, Bureau ou Téléchargements."
@@ -388,6 +452,8 @@ export function LandingPageClient() {
       if (info) {
         setLinkedPcFolder(info);
         setSelectedStorageMode("pc-folder");
+        saveStoredStorageChoice("pc-folder");
+        broadcastAppSync("storage-changed");
         setStorageHint(
           `Dossier ${info.parentName}/${info.workspaceFolderName} sélectionné.`
         );
@@ -399,8 +465,8 @@ export function LandingPageClient() {
         err instanceof Error ? err.message : "Impossible d'autoriser ce dossier."
       );
     } finally {
-      if (pcPickerAbortRef.current === abortCtrl) {
-        pcPickerAbortRef.current = null;
+      if (storagePickerAbortRef.current === abortCtrl) {
+        storagePickerAbortRef.current = null;
       }
       setStoragePickerBusy(null);
     }
@@ -439,9 +505,13 @@ export function LandingPageClient() {
         );
         return;
       }
-      if (!linkedPcFolder) {
+      const existingPc =
+        linkedPcFolder ?? (await getLinkedPcFolder(username.trim()));
+      if (existingPc) {
+        setLinkedPcFolder(existingPc);
+      } else {
         const abortCtrl = new AbortController();
-        pcPickerAbortRef.current = abortCtrl;
+        storagePickerAbortRef.current = abortCtrl;
         setStoragePickerBusy("pc-folder");
         try {
           const info = await pickAndLinkPcFolder(
@@ -463,8 +533,8 @@ export function LandingPageClient() {
           );
           return;
         } finally {
-          if (pcPickerAbortRef.current === abortCtrl) {
-            pcPickerAbortRef.current = null;
+          if (storagePickerAbortRef.current === abortCtrl) {
+            storagePickerAbortRef.current = null;
           }
           setStoragePickerBusy(null);
         }
@@ -476,10 +546,19 @@ export function LandingPageClient() {
         );
         return;
       }
-      if (!driveState || driveState.needsReconnect) {
+      // Relit l'état frais dans localStorage pour ne JAMAIS redemander le compte si déjà connecté
+      const freshDrive = loadGoogleDriveState();
+      if (freshDrive && !freshDrive.needsReconnect) {
+        setDriveState(freshDrive);
+      } else {
+        const abortCtrl = new AbortController();
+        storagePickerAbortRef.current = abortCtrl;
         setStoragePickerBusy("google-drive");
+        setStorageHint(
+          "Choisissez votre compte Google dans la fenêtre qui vient de s'ouvrir..."
+        );
         try {
-          const res = await connectGoogleDrive("/");
+          const res = await connectGoogleDrive("/", abortCtrl.signal);
           if (res.redirected) return;
           if (!res.ok || !res.connection) {
             if (!res.cancelled) {
@@ -491,6 +570,9 @@ export function LandingPageClient() {
           }
           setDriveState(res.connection);
         } finally {
+          if (storagePickerAbortRef.current === abortCtrl) {
+            storagePickerAbortRef.current = null;
+          }
           setStoragePickerBusy(null);
         }
       }
@@ -559,6 +641,26 @@ export function LandingPageClient() {
     return { title: "Navigateur (OPFS)", icon: "browser" };
   };
 
+  const handleStartInlineRename = (currentTitle: string) => {
+    setDraftSessionName(currentTitle);
+    setEditingSessionName(true);
+  };
+
+  const handleSaveInlineRename = async () => {
+    const cleaned = draftSessionName.trim().slice(0, 48) || "Ma session Debian";
+    await opfsStorage.patchSavedSessionMetadata({ sessionName: cleaned });
+    saveUserPreferences({ sessionName: cleaned });
+    setSavedSession((prev) =>
+      prev ? { ...prev, sessionName: cleaned } : prev
+    );
+    setSavedHome((prev) =>
+      prev ? { ...prev, sessionName: cleaned } : prev
+    );
+    setSessionName(cleaned);
+    setEditingSessionName(false);
+    broadcastAppSync("session-saved");
+  };
+
   const handleConfirmedDeleteSession = async (options: {
     deletePcFolder: boolean;
     deleteDriveBackup: boolean;
@@ -567,16 +669,25 @@ export function LandingPageClient() {
       savedSession?.username || savedHome?.username || username;
     if (options.deletePcFolder) {
       await deleteWorkspaceSubdirOnPc(targetUser);
+      await unlinkPcFolder();
+      setLinkedPcFolder(null);
     }
     if (options.deleteDriveBackup) {
       await deleteHomeArchiveFromDrive(targetUser);
+      setDriveState(loadGoogleDriveState());
     }
     await Promise.all([
       opfsStorage.clearSavedSession(),
       opfsStorage.clearUserHomeArchive(),
     ]);
+    clearStoredStorageChoice();
+    saveUserPreferences({ sessionName: "" });
     setSavedSession(null);
     setSavedHome(null);
+    setSessionName("");
+    setEditingSessionName(false);
+    setSelectedStorageMode("browser");
+    setStorageHint(null);
     setConfirmDeleteOpen(false);
     broadcastAppSync("session-deleted");
   };
@@ -751,9 +862,65 @@ export function LandingPageClient() {
                       </div>
                       <div className="min-w-0 space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
-                          <h2 className="text-base font-extrabold tracking-tight truncate">
-                            {displayTitle}
-                          </h2>
+                          {editingSessionName ? (
+                            <div className="flex items-center gap-1.5 flex-1 min-w-[180px]">
+                              <input
+                                type="text"
+                                autoFocus
+                                maxLength={48}
+                                value={draftSessionName}
+                                onChange={(e) =>
+                                  setDraftSessionName(e.target.value)
+                                }
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter") {
+                                    e.preventDefault();
+                                    void handleSaveInlineRename();
+                                  } else if (e.key === "Escape") {
+                                    setEditingSessionName(false);
+                                  }
+                                }}
+                                placeholder="Nom de la session"
+                                aria-label="Nouveau nom de la session"
+                                className="w-full max-w-[220px] rounded-lg border border-[var(--accent-primary)] bg-[var(--bg-primary)] px-2.5 py-1 text-sm font-bold focus:outline-none"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => void handleSaveInlineRename()}
+                                className="p-1.5 rounded-lg bg-[var(--accent-primary)] text-[var(--accent-contrast)] hover:bg-[var(--accent-hover)] transition-colors cursor-pointer"
+                                title="Enregistrer le nom"
+                                aria-label="Enregistrer le nom de la session"
+                              >
+                                <Check className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setEditingSessionName(false)}
+                                className="p-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-primary)] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+                                title="Annuler"
+                                aria-label="Annuler le renommage"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          ) : (
+                            <>
+                              <h2 className="text-base font-extrabold tracking-tight truncate">
+                                {displayTitle}
+                              </h2>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleStartInlineRename(displayTitle)
+                                }
+                                className="p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--accent-primary)] hover:bg-[var(--accent-primary)]/10 transition-colors cursor-pointer"
+                                title="Renommer cette session"
+                                aria-label="Renommer cette session"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+                            </>
+                          )}
                           <span className="text-[11px] font-terminal font-semibold px-2 py-0.5 rounded-md bg-[var(--bg-primary)] border border-[var(--border-subtle)] text-[var(--text-secondary)]">
                             {savedSession.username}@{savedSession.hostname}
                           </span>
@@ -824,9 +991,65 @@ export function LandingPageClient() {
                       </div>
                       <div className="min-w-0 space-y-1">
                         <div className="flex flex-wrap items-center gap-2">
-                          <h2 className="text-base font-extrabold tracking-tight truncate">
-                            {displayTitle}
-                          </h2>
+                          {editingSessionName ? (
+                            <div className="flex items-center gap-1.5 flex-1 min-w-[180px]">
+                              <input
+                                type="text"
+                                autoFocus
+                                maxLength={48}
+                                value={draftSessionName}
+                                onChange={(e) =>
+                                  setDraftSessionName(e.target.value)
+                                }
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter") {
+                                    e.preventDefault();
+                                    void handleSaveInlineRename();
+                                  } else if (e.key === "Escape") {
+                                    setEditingSessionName(false);
+                                  }
+                                }}
+                                placeholder="Nom de la session"
+                                aria-label="Nouveau nom de la session"
+                                className="w-full max-w-[220px] rounded-lg border border-emerald-500 bg-[var(--bg-primary)] px-2.5 py-1 text-sm font-bold focus:outline-none"
+                              />
+                              <button
+                                type="button"
+                                onClick={() => void handleSaveInlineRename()}
+                                className="p-1.5 rounded-lg bg-emerald-600 text-white hover:bg-emerald-500 transition-colors cursor-pointer"
+                                title="Enregistrer le nom"
+                                aria-label="Enregistrer le nom de la session"
+                              >
+                                <Check className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setEditingSessionName(false)}
+                                className="p-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-primary)] text-[var(--text-muted)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+                                title="Annuler"
+                                aria-label="Annuler le renommage"
+                              >
+                                <X className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          ) : (
+                            <>
+                              <h2 className="text-base font-extrabold tracking-tight truncate">
+                                {displayTitle}
+                              </h2>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleStartInlineRename(displayTitle)
+                                }
+                                className="p-1 rounded-md text-[var(--text-muted)] hover:text-emerald-500 hover:bg-emerald-500/10 transition-colors cursor-pointer"
+                                title="Renommer cette session"
+                                aria-label="Renommer cette session"
+                              >
+                                <Pencil className="w-3.5 h-3.5" />
+                              </button>
+                            </>
+                          )}
                           <span className="text-[11px] font-terminal font-semibold px-2 py-0.5 rounded-md bg-[var(--bg-primary)] border border-[var(--border-subtle)] text-[var(--text-secondary)]">
                             {savedHome.username}@{savedHome.hostname}
                           </span>
@@ -1257,29 +1480,65 @@ export function LandingPageClient() {
       </main>
 
       <footer className="border-t border-[var(--border-subtle)] bg-[var(--bg-secondary)]">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-6 text-xs text-[var(--text-muted)] space-y-3">
-          <div className="flex flex-col sm:flex-row items-center justify-between gap-2">
-            <span>
-              SIMPLE VM · Open Source · Propulsé par v86 WebAssembly &amp;
-              Debian
-            </span>
-            <div className="flex items-center gap-3">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-7 text-xs text-[var(--text-muted)] space-y-5">
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-5 items-start md:items-center">
+            <div className="md:col-span-5 space-y-1 text-center md:text-left">
+              <div className="inline-flex items-center justify-center md:justify-start gap-2 text-sm font-extrabold text-[var(--text-primary)] tracking-tight">
+                <Terminal className="w-4 h-4 text-[var(--accent-primary)]" />
+                SIMPLE VM
+                <span className="text-[10px] font-terminal font-semibold px-2 py-0.5 rounded-full bg-[var(--bg-primary)] border border-[var(--border-subtle)] text-[var(--text-muted)]">
+                  Open Source
+                </span>
+              </div>
+              <p className="text-[11px] text-[var(--text-muted)]">
+                Propulsé par v86 WebAssembly &amp; Debian Linux ·{" "}
+                <span className="font-terminal">simple-vm.vercel.app</span>
+              </p>
+            </div>
+
+            <nav
+              aria-label="Liens de pied de page"
+              className="md:col-span-7 flex flex-wrap items-center justify-center md:justify-end gap-2 sm:gap-3"
+            >
+              <Link
+                href="/privacy"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-primary)] hover:border-[var(--border-strong)] px-3 py-1.5 text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
+              >
+                <FileText className="w-3.5 h-3.5 text-[var(--accent-primary)] shrink-0" />
+                Règles de confidentialité
+              </Link>
+
               <button
                 type="button"
                 onClick={() => setFeedbackOpen(true)}
-                className="inline-flex items-center gap-1 text-[var(--accent-primary)] hover:underline font-medium cursor-pointer"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-primary)] hover:border-[var(--border-strong)] px-3 py-1.5 text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
               >
-                <MessageSquarePlus className="w-3.5 h-3.5" />
-                Donner un avis / Signaler un bug
+                <MessageSquarePlus className="w-3.5 h-3.5 text-[var(--accent-primary)] shrink-0" />
+                Avis &amp; Bugs
               </button>
-              <span className="font-terminal">simple-vm.vercel.app</span>
-            </div>
+
+              <a
+                href="https://mouhamedfall.vercel.app/"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--accent-primary)]/30 bg-[var(--accent-primary)]/10 hover:bg-[var(--accent-primary)]/15 px-3 py-1.5 text-[11px] font-semibold text-[var(--accent-primary)] transition-colors"
+              >
+                <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                Portfolio · mouhamedfall.vercel.app
+              </a>
+            </nav>
           </div>
-          <p className="pt-2.5 border-t border-[var(--border-subtle)]/60 text-center sm:text-left text-[var(--text-secondary)] leading-relaxed">
+
+          <p className="pt-4 border-t border-[var(--border-subtle)]/70 text-center md:text-left text-[var(--text-secondary)] leading-relaxed">
             Pensé rigoureusement et conçu par{" "}
-            <strong className="text-[var(--text-primary)] font-semibold">
+            <a
+              href="https://mouhamedfall.vercel.app/"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-[var(--text-primary)] font-semibold hover:text-[var(--accent-primary)] hover:underline transition-colors"
+            >
               Mouhamed FALL
-            </strong>
+            </a>
             , jeune étudiant en deuxième année d&apos;informatique à
             l&apos;École Supérieure Polytechnique de Dakar (ESP), en 2026, dans
             une volonté première d&apos;aider les étudiants — partagez-le autour

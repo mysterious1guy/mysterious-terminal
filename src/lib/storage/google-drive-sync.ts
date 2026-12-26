@@ -180,7 +180,8 @@ export function publishAuthCallbackResult(result: AuthCallbackBroadcast): void {
  * - Sur mobile (si popup bloqué) : bascule proprement en redirection pleine page puis revient automatiquement.
  */
 export async function connectGoogleDrive(
-  returnPath = "/"
+  returnPath = "/",
+  signal?: AbortSignal
 ): Promise<{
   ok: boolean;
   cancelled?: boolean;
@@ -257,6 +258,9 @@ export async function connectGoogleDrive(
     let channel: BroadcastChannel | null = null;
 
     const cleanup = () => {
+      signal?.removeEventListener("abort", onAbort);
+      window.removeEventListener("focus", onWindowFocus);
+      window.removeEventListener("storage", onStorage);
       if (channel) {
         try {
           channel.close();
@@ -265,7 +269,6 @@ export async function connectGoogleDrive(
         }
         channel = null;
       }
-      window.removeEventListener("storage", onStorage);
       window.clearInterval(pollTimer);
       window.clearTimeout(timeoutTimer);
     };
@@ -295,6 +298,34 @@ export async function connectGoogleDrive(
       }
     };
 
+    const onAbort = () => {
+      finish({ ok: false, cancelled: true });
+    };
+
+    const onWindowFocus = () => {
+      // Vérifie immédiatement localStorage au retour du focus sur la fenêtre principale
+      try {
+        const raw = window.localStorage.getItem(AUTH_RESULT_KEY);
+        if (raw) {
+          const parsed = JSON.parse(raw) as AuthCallbackBroadcast;
+          if (parsed.state === state) {
+            handlePayload(parsed);
+          }
+        }
+      } catch {
+        // Ignore
+      }
+    };
+
+    const onStorage = (evt: StorageEvent) => {
+      if (evt.key !== AUTH_RESULT_KEY || !evt.newValue) return;
+      try {
+        handlePayload(JSON.parse(evt.newValue) as AuthCallbackBroadcast);
+      } catch {
+        // Ignore
+      }
+    };
+
     try {
       if (typeof BroadcastChannel !== "undefined") {
         channel = new BroadcastChannel(GDRIVE_AUTH_CHANNEL);
@@ -306,19 +337,13 @@ export async function connectGoogleDrive(
       // Fallback localStorage storage event ci-dessous
     }
 
-    const onStorage = (evt: StorageEvent) => {
-      if (evt.key !== AUTH_RESULT_KEY || !evt.newValue) return;
-      try {
-        handlePayload(JSON.parse(evt.newValue) as AuthCallbackBroadcast);
-      } catch {
-        // Ignore
-      }
-    };
-    window.addEventListener("storage", onStorage);
-
+    // IMPORTANT : Sous COOP: same-origin (`window.crossOriginIsolated === true`),
+    // le navigateur coupe le lien avec tout popup cross-origin (accounts.google.com)
+    // et renvoie `popup.closed === true` immédiatement alors que le popup est toujours ouvert !
+    // On ne se fie donc à `popup.closed` QUE si la page n'est pas crossOriginIsolated.
+    const canTrustPopupClosed = !window.crossOriginIsolated;
     let closedTicks = 0;
     const pollTimer = window.setInterval(() => {
-      // Vérifie aussi localStorage au cas où l'événement storage n'aurait pas été émis
       try {
         const raw = window.localStorage.getItem(AUTH_RESULT_KEY);
         if (raw) {
@@ -332,13 +357,13 @@ export async function connectGoogleDrive(
         // Ignore
       }
 
-      if (popup.closed) {
+      if (canTrustPopupClosed && popup.closed) {
         closedTicks += 1;
-        if (closedTicks >= 3) {
+        if (closedTicks >= 4) {
           finish({ ok: false, cancelled: true });
         }
       }
-    }, 500);
+    }, 400);
 
     const timeoutTimer = window.setTimeout(() => {
       finish({
@@ -346,7 +371,66 @@ export async function connectGoogleDrive(
         error: "Délai d'attente dépassé lors de la connexion Google Drive.",
       });
     }, 5 * 60 * 1000);
+
+    if (signal?.aborted) {
+      finish({ ok: false, cancelled: true });
+      return;
+    }
+    signal?.addEventListener("abort", onAbort);
+    window.addEventListener("focus", onWindowFocus);
+    window.addEventListener("storage", onStorage);
   });
+}
+
+/**
+ * Permet à n'importe quel composant (Accueil, Terminal, Paramètres) de recevoir
+ * en direct toute mise à jour de connexion / changement de compte Google Drive
+ * issue du popup OAuth, même après un changement de focus ou sous COOP: same-origin.
+ */
+export function subscribeGoogleDriveAuthUpdates(
+  onUpdate: (conn: GoogleDriveConnectionState | null) => void
+): () => void {
+  if (typeof window === "undefined") return () => undefined;
+
+  let ch: BroadcastChannel | null = null;
+  try {
+    if (typeof BroadcastChannel !== "undefined") {
+      ch = new BroadcastChannel(GDRIVE_AUTH_CHANNEL);
+      ch.onmessage = (evt) => {
+        const payload = evt.data as AuthCallbackBroadcast | null;
+        if (payload?.ok && payload.connection) {
+          saveGoogleDriveState(payload.connection);
+          onUpdate(payload.connection);
+        }
+      };
+    }
+  } catch {
+    // Ignore
+  }
+
+  const onStorage = (evt: StorageEvent) => {
+    if (evt.key === DRIVE_STATE_KEY || evt.key === AUTH_RESULT_KEY) {
+      onUpdate(loadGoogleDriveState());
+    }
+  };
+  const onFocus = () => {
+    onUpdate(loadGoogleDriveState());
+  };
+
+  window.addEventListener("storage", onStorage);
+  window.addEventListener("focus", onFocus);
+
+  return () => {
+    window.removeEventListener("storage", onStorage);
+    window.removeEventListener("focus", onFocus);
+    if (ch) {
+      try {
+        ch.close();
+      } catch {
+        // Ignore
+      }
+    }
+  };
 }
 
 /**
@@ -918,7 +1002,9 @@ export async function downloadHomeArchiveFromDrive(
 }
 
 /**
- * Supprime proprement la sauvegarde `/home` de l'utilisateur dans son dossier Drive `SIMPLE VM`.
+ * Supprime proprement TOUTES les sauvegardes SIMPLE VM de l'utilisateur dans son
+ * dossier Drive `SIMPLE VM` (ainsi que le dossier `SIMPLE VM` lui-même s'il devient vide)
+ * pour ne laisser aucun résidu sur Google Drive.
  */
 export async function deleteHomeArchiveFromDrive(
   username: string
@@ -926,13 +1012,61 @@ export async function deleteHomeArchiveFromDrive(
   try {
     const folderId = await ensureSimpleVmFolderId(false);
     if (!folderId) return false;
-    const file = await findBackupFileInFolder(folderId, username);
-    if (!file) return false;
-    const res = await driveFetch(
-      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(file.id)}`,
-      { method: "DELETE" }
+
+    const exactName = getBackupFileName(username);
+    const q = encodeURIComponent(
+      `'${folderId}' in parents and trashed = false`
     );
-    return Boolean(res && (res.ok || res.status === 204 || res.status === 404));
+    const listRes = await driveFetch(
+      `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name)&pageSize=50`
+    );
+    let remainingOthers = 0;
+    let deletedAny = false;
+
+    if (listRes && listRes.ok) {
+      const listJson = (await listRes.json().catch(() => ({}))) as {
+        files?: Array<{ id: string; name: string }>;
+      };
+      for (const file of listJson.files || []) {
+        if (
+          file.name === exactName ||
+          file.name.startsWith("simple-vm-home-")
+        ) {
+          const delRes = await driveFetch(
+            `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(file.id)}`,
+            { method: "DELETE" }
+          );
+          if (delRes && (delRes.ok || delRes.status === 204 || delRes.status === 404)) {
+            deletedAny = true;
+          }
+        } else {
+          remainingOthers += 1;
+        }
+      }
+    }
+
+    // Si le dossier SIMPLE VM est désormais vide, le supprime également proprement
+    if (remainingOthers === 0) {
+      await driveFetch(
+        `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(folderId)}`,
+        { method: "DELETE" }
+      ).catch(() => undefined);
+      const latest = loadGoogleDriveState();
+      if (latest) {
+        saveGoogleDriveState({
+          ...latest,
+          folderId: null,
+          lastSyncedAt: null,
+        });
+      }
+    } else {
+      const latest = loadGoogleDriveState();
+      if (latest) {
+        saveGoogleDriveState({ ...latest, lastSyncedAt: null });
+      }
+    }
+
+    return deletedAny || remainingOthers === 0;
   } catch {
     return false;
   }

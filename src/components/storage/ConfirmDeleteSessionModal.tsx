@@ -29,17 +29,19 @@ export function ConfirmDeleteSessionModal({
 }: ConfirmDeleteSessionModalProps) {
   const [typed, setTyped] = useState("");
   const [deletePcFolder, setDeletePcFolder] = useState(Boolean(pcWorkspaceFolderName));
-  const [deleteDriveBackup, setDeleteDriveBackup] = useState(false);
+  const [deleteDriveBackup, setDeleteDriveBackup] = useState(
+    Boolean(driveConnectedEmail)
+  );
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
     if (open) {
       setTyped("");
       setDeletePcFolder(Boolean(pcWorkspaceFolderName));
-      setDeleteDriveBackup(false);
+      setDeleteDriveBackup(Boolean(driveConnectedEmail));
       setBusy(false);
     }
-  }, [open, pcWorkspaceFolderName]);
+  }, [open, pcWorkspaceFolderName, driveConnectedEmail]);
 
   if (!open) return null;
 
