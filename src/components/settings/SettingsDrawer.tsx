@@ -19,6 +19,7 @@ import {
   Server,
   ShieldCheck,
   Sun,
+  Tag,
   Trash2,
   Unlink,
   User,
@@ -60,12 +61,14 @@ interface SettingsDrawerProps {
   open: boolean;
   onClose: () => void;
   vmStatus: VMLifecycleStatus;
+  currentSessionName: string;
   currentUsername: string;
   currentHostname: string;
   currentRelayUrl: string;
   currentRelayType: NetworkRelayType;
   lastSavedAt: string | null;
   isSavingSession: boolean;
+  onUpdateSessionName: (nextName: string) => Promise<void>;
   onHotUpdateUsername: (nextUsername: string) => Promise<HotUpdateResult>;
   onHotUpdateHostname: (
     nextHostname: string,
@@ -91,6 +94,7 @@ interface SettingsDrawerProps {
   driveBusy: boolean;
   driveFeedback: string | null;
   onConnectDrive: () => Promise<void>;
+  onSwitchDriveAccount: () => Promise<void>;
   onDisconnectDrive: () => void;
   pcSyncSupported: boolean;
   linkedPcFolderLabel: string | null;
@@ -120,12 +124,14 @@ export function SettingsDrawer({
   open,
   onClose,
   vmStatus,
+  currentSessionName,
   currentUsername,
   currentHostname,
   currentRelayUrl,
   currentRelayType,
   lastSavedAt,
   isSavingSession,
+  onUpdateSessionName,
   onHotUpdateUsername,
   onHotUpdateHostname,
   onHotUpdatePasswords,
@@ -140,6 +146,7 @@ export function SettingsDrawer({
   driveBusy,
   driveFeedback,
   onConnectDrive,
+  onSwitchDriveAccount,
   onDisconnectDrive,
   pcSyncSupported,
   linkedPcFolderLabel,
@@ -166,8 +173,13 @@ export function SettingsDrawer({
   } = useTheme();
 
   // Formulaire profil à chaud
+  const [sessionNameInput, setSessionNameInput] = useState(currentSessionName);
   const [usernameInput, setUsernameInput] = useState(currentUsername);
   const [pcBlockInfo, setPcBlockInfo] = useState<PcFolderBlockInfo | null>(null);
+
+  useEffect(() => {
+    setSessionNameInput(currentSessionName);
+  }, [currentSessionName]);
 
   useEffect(() => {
     if (!pcSyncSupported) {
@@ -261,6 +273,12 @@ export function SettingsDrawer({
     let effectiveUsername = currentUsername;
 
     try {
+      const trimmedSession = sessionNameInput.trim();
+      if (trimmedSession && trimmedSession !== currentSessionName) {
+        await onUpdateSessionName(trimmedSession);
+        messages.push(`Session renommée en « ${trimmedSession} ».`);
+      }
+
       if (trimmedHost !== currentHostname) {
         const res = await onHotUpdateHostname(trimmedHost, {
           reloadShell: !willChangeUser,
@@ -379,6 +397,22 @@ export function SettingsDrawer({
               onSubmit={(e) => void handleApplyProfile(e)}
               className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-secondary)] p-4 space-y-3"
             >
+              <label className="block space-y-1">
+                <span className="text-[11px] font-semibold text-[var(--text-secondary)] flex items-center gap-1">
+                  <Tag className="w-3 h-3" />
+                  Nom de la session
+                </span>
+                <input
+                  type="text"
+                  maxLength={48}
+                  value={sessionNameInput}
+                  onChange={(e) => setSessionNameInput(e.target.value)}
+                  disabled={profileBusy}
+                  placeholder="ex. TP Linux"
+                  className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-primary)] px-2.5 py-1.5 text-xs focus:outline-none focus:border-[var(--border-strong)] disabled:opacity-50"
+                />
+              </label>
+
               <div className="grid grid-cols-2 gap-3">
                 <label className="block space-y-1">
                   <span className="text-[11px] font-semibold text-[var(--text-secondary)]">
@@ -693,16 +727,27 @@ export function SettingsDrawer({
                       <span className="font-medium text-sky-500 truncate">
                         {driveEmail}
                       </span>
-                      <button
-                        type="button"
-                        onClick={onDisconnectDrive}
-                        disabled={driveBusy}
-                        className="shrink-0 inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)] hover:text-red-500 cursor-pointer"
-                        title="Déconnecter Google Drive"
-                      >
-                        <CloudOff className="w-3 h-3" />
-                        Déconnecter
-                      </button>
+                      <div className="flex items-center gap-2 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => void onSwitchDriveAccount()}
+                          disabled={driveBusy}
+                          className="text-[11px] text-[var(--accent-primary)] hover:underline cursor-pointer"
+                          title="Changer de compte Google Drive"
+                        >
+                          Changer
+                        </button>
+                        <button
+                          type="button"
+                          onClick={onDisconnectDrive}
+                          disabled={driveBusy}
+                          className="inline-flex items-center gap-1 text-[11px] text-[var(--text-muted)] hover:text-red-500 cursor-pointer"
+                          title="Déconnecter Google Drive"
+                        >
+                          <CloudOff className="w-3 h-3" />
+                          Déconnecter
+                        </button>
+                      </div>
                     </div>
                     {activeStorageMode === "google-drive" ? (
                       <p className="text-[11px] text-[var(--text-muted)]">

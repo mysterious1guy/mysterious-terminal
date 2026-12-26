@@ -139,7 +139,7 @@ export async function detectPcFolderBlockInfo(): Promise<PcFolderBlockInfo> {
       badge: "Bloqué par Brave",
       shortLabel: "Activable dans Brave",
       explanation:
-        "Brave désactive l'accès direct aux dossiers par défaut. Pour l'activer en 10 s : collez le lien ci-dessous dans un nouvel onglet Brave → passez sur « Enabled » → cliquez « Relaunch ». Sinon, utilisez Google Drive (fonctionne directement dans Brave).",
+        "Brave désactive l'accès direct aux dossiers par défaut (et interdit aux sites d'ouvrir brave:// directement). Cliquez ci-dessous pour copier le lien, collez-le dans un nouvel onglet Brave → passez sur « Enabled » → cliquez « Relaunch ». Sinon, utilisez Google Drive (fonctionne directement dans Brave).",
       copyableFlagUrl: "brave://flags/#file-system-access-api",
       copyLabel: "Copier brave://flags/#file-system-access-api",
     };
@@ -451,7 +451,7 @@ export async function pickAndLinkPcFolder(
     }
     if (err instanceof DOMException && err.name === "SecurityError") {
       throw new Error(
-        "Par sécurité, votre navigateur interdit de sélectionner directement votre dossier personnel racine ou un dossier système. Choisissez plutôt un sous-dossier (ex. Documents ou un dossier dédié)."
+        "Par sécurité, votre navigateur interdit de sélectionner directement Documents, Bureau, Téléchargements ou votre dossier personnel racine. Créez un sous-dossier dédié (ex. Documents/SimpleVM) et sélectionnez-le."
       );
     }
     throw err;

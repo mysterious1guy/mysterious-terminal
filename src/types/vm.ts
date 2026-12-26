@@ -68,19 +68,25 @@ export interface AssetDownloadProgress {
 
 export interface SavedSessionMetadata {
   id: string;
+  sessionName?: string;
   username: string;
   hostname: string;
   updatedAt: string;
   stateSizeBytes: number;
   version: number;
   imageSha256?: string | null;
+  storageMode?: StoragePreferenceMode;
+  storageLabel?: string;
 }
 
 export interface UserHomeArchiveMetadata {
+  sessionName?: string;
   username: string;
   hostname: string;
   updatedAt: string;
   sizeBytes: number;
+  storageMode?: StoragePreferenceMode;
+  storageLabel?: string;
 }
 
 export interface StorageUsageReport {
@@ -95,6 +101,7 @@ export interface StorageUsageReport {
 }
 
 export interface VMLaunchIntent {
+  sessionName?: string;
   credentials: UserCredentials;
   resumeSavedSession: boolean;
   storageMode?: StoragePreferenceMode;

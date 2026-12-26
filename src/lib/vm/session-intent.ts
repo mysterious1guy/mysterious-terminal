@@ -33,6 +33,7 @@ export function saveStoredStorageChoice(mode: StoragePreferenceMode): void {
 }
 
 export interface StoredUserPreferences {
+  sessionName: string;
   username: string;
   hostname: string;
   customRelayUrl: string;
@@ -166,6 +167,9 @@ export function saveLaunchIntent(intent: VMLaunchIntent): void {
   try {
     window.sessionStorage.setItem(LAUNCH_INTENT_KEY, JSON.stringify(intent));
     saveUserPreferences({
+      ...(intent.sessionName !== undefined
+        ? { sessionName: intent.sessionName.trim().slice(0, 48) }
+        : {}),
       username: intent.credentials.username,
       hostname: intent.credentials.hostname,
       ...(intent.customRelayUrl !== undefined
@@ -206,8 +210,10 @@ export function loadLaunchIntent(): VMLaunchIntent {
     const raw = window.sessionStorage.getItem(LAUNCH_INTENT_KEY);
     if (!raw) {
       return {
+        sessionName: prefs.sessionName || "Ma session Debian",
         credentials: fallbackCredentials,
         resumeSavedSession: true,
+        storageMode: loadStoredStorageChoice() ?? undefined,
         customRelayUrl: prefs.customRelayUrl || undefined,
         customRelayType: prefs.customRelayType,
         customImageUrl: prefs.customImageUrl || undefined,
@@ -216,6 +222,8 @@ export function loadLaunchIntent(): VMLaunchIntent {
     }
     const parsed = JSON.parse(raw) as Partial<VMLaunchIntent>;
     return {
+      sessionName:
+        parsed.sessionName?.trim() || prefs.sessionName || "Ma session Debian",
       credentials: {
         username:
           parsed.credentials?.username?.trim() || fallbackCredentials.username,
@@ -243,6 +251,7 @@ export function loadLaunchIntent(): VMLaunchIntent {
 
 export function loadUserPreferences(): StoredUserPreferences {
   const defaults: StoredUserPreferences = {
+    sessionName: "",
     username: DEFAULT_CREDENTIALS.username,
     hostname: DEFAULT_CREDENTIALS.hostname,
     customRelayUrl: "",

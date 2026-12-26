@@ -2,6 +2,7 @@ import { V86_LOCAL_ASSETS } from "@/lib/config";
 import type {
   AssetDownloadProgress,
   SavedSessionMetadata,
+  StoragePreferenceMode,
   StorageUsageReport,
   UserHomeArchiveMetadata,
 } from "@/types/vm";
@@ -826,21 +827,73 @@ class OPFSStorageManager {
    */
   public async saveUserSession(
     stateBuffer: ArrayBuffer,
-    info: { username: string; hostname: string; imageSha256?: string | null }
+    info: {
+      sessionName?: string;
+      username: string;
+      hostname: string;
+      imageSha256?: string | null;
+      storageMode?: StoragePreferenceMode;
+      storageLabel?: string;
+    }
   ): Promise<SavedSessionMetadata> {
     await this.writeBuffer(STORAGE_FILES.userSessionState, stateBuffer);
     const metadata: SavedSessionMetadata = {
       id: "default-session",
+      sessionName: info.sessionName?.trim() || undefined,
       username: info.username.trim(),
       hostname: info.hostname.trim(),
       updatedAt: new Date().toISOString(),
       stateSizeBytes: stateBuffer.byteLength,
       version: CURRENT_SESSION_VERSION,
       imageSha256: info.imageSha256 ?? null,
+      storageMode: info.storageMode,
+      storageLabel: info.storageLabel,
     };
     await this.writeJson(STORAGE_FILES.userSessionMeta, metadata);
     void this.requestPersistence();
     return metadata;
+  }
+
+  /**
+   * Met à jour le nom / l'emplacement affiché dans les métadonnées locales sans réécrire les binaires.
+   */
+  public async patchSavedSessionMetadata(patch: {
+    sessionName?: string;
+    storageMode?: StoragePreferenceMode;
+    storageLabel?: string;
+  }): Promise<void> {
+    const [sessionMeta, homeMeta] = await Promise.all([
+      this.readJson<SavedSessionMetadata>(STORAGE_FILES.userSessionMeta),
+      this.readJson<UserHomeArchiveMetadata>(STORAGE_FILES.userHomeMeta),
+    ]);
+    if (sessionMeta) {
+      await this.writeJson(STORAGE_FILES.userSessionMeta, {
+        ...sessionMeta,
+        ...(patch.sessionName !== undefined
+          ? { sessionName: patch.sessionName.trim() || undefined }
+          : {}),
+        ...(patch.storageMode !== undefined
+          ? { storageMode: patch.storageMode }
+          : {}),
+        ...(patch.storageLabel !== undefined
+          ? { storageLabel: patch.storageLabel }
+          : {}),
+      });
+    }
+    if (homeMeta) {
+      await this.writeJson(STORAGE_FILES.userHomeMeta, {
+        ...homeMeta,
+        ...(patch.sessionName !== undefined
+          ? { sessionName: patch.sessionName.trim() || undefined }
+          : {}),
+        ...(patch.storageMode !== undefined
+          ? { storageMode: patch.storageMode }
+          : {}),
+        ...(patch.storageLabel !== undefined
+          ? { storageLabel: patch.storageLabel }
+          : {}),
+      });
+    }
   }
 
   public async getSavedSessionMetadata(): Promise<SavedSessionMetadata | null> {
@@ -877,14 +930,23 @@ class OPFSStorageManager {
    */
   public async saveUserHomeArchive(
     archiveBuffer: ArrayBuffer,
-    info: { username: string; hostname: string }
+    info: {
+      sessionName?: string;
+      username: string;
+      hostname: string;
+      storageMode?: StoragePreferenceMode;
+      storageLabel?: string;
+    }
   ): Promise<UserHomeArchiveMetadata> {
     await this.writeBuffer(STORAGE_FILES.userHomeArchive, archiveBuffer);
     const metadata: UserHomeArchiveMetadata = {
+      sessionName: info.sessionName?.trim() || undefined,
       username: info.username.trim(),
       hostname: info.hostname.trim(),
       updatedAt: new Date().toISOString(),
       sizeBytes: archiveBuffer.byteLength,
+      storageMode: info.storageMode,
+      storageLabel: info.storageLabel,
     };
     await this.writeJson(STORAGE_FILES.userHomeMeta, metadata);
     void this.requestPersistence();

@@ -227,7 +227,7 @@ export async function connectGoogleDrive(
     response_type: "code",
     scope: DRIVE_SCOPES,
     access_type: "offline",
-    prompt: "consent",
+    prompt: "select_account consent",
     include_granted_scopes: "true",
     code_challenge: codeChallenge,
     code_challenge_method: "S256",
@@ -379,13 +379,18 @@ export async function exchangeGoogleDriveCode(params: {
     }
 
     const existing = loadGoogleDriveState();
+    const nextEmail = json.email || existing?.email || "";
+    const switchedAccount = Boolean(
+      existing?.email && nextEmail && existing.email !== nextEmail
+    );
     const connection: GoogleDriveConnectionState = {
-      email: json.email || existing?.email || "",
+      email: nextEmail,
       accessToken: json.accessToken,
-      refreshToken: json.refreshToken || existing?.refreshToken || "",
+      refreshToken:
+        json.refreshToken || (switchedAccount ? "" : existing?.refreshToken || ""),
       expiresAt: Date.now() + (json.expiresIn || 3500) * 1000,
-      folderId: existing?.folderId || null,
-      lastSyncedAt: existing?.lastSyncedAt || null,
+      folderId: switchedAccount ? null : existing?.folderId || null,
+      lastSyncedAt: switchedAccount ? null : existing?.lastSyncedAt || null,
       needsReconnect: false,
     };
     saveGoogleDriveState(connection);

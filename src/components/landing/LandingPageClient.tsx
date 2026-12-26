@@ -20,6 +20,7 @@ import {
   MessageSquarePlus,
   Server,
   ShieldCheck,
+  Tag,
   Terminal,
   Trash2,
   User,
@@ -90,11 +91,11 @@ export function LandingPageClient() {
   const router = useRouter();
   const {
     isOnline,
-    isOfflineReady,
     canInstallPwa,
     promptInstallPwa,
   } = usePwa();
 
+  const [sessionName, setSessionName] = useState<string>("");
   const [username, setUsername] = useState<string>(DEFAULT_CREDENTIALS.username);
   const [hostname, setHostname] = useState<string>(DEFAULT_CREDENTIALS.hostname);
   const [userPassword, setUserPassword] = useState("debian");
@@ -140,6 +141,7 @@ export function LandingPageClient() {
 
   useEffect(() => {
     const prefs = loadUserPreferences();
+    if (prefs.sessionName) setSessionName(prefs.sessionName);
     if (prefs.username) setUsername(prefs.username);
     if (prefs.hostname) setHostname(prefs.hostname);
 
@@ -231,7 +233,7 @@ export function LandingPageClient() {
         pcPickerAbortRef.current = abortCtrl;
         setStoragePickerBusy("pc-folder");
         setStorageHint(
-          "Choisissez un dossier dans la fenêtre système, puis confirmez l'autorisation du navigateur..."
+          "Astuce : créez ou choisissez un sous-dossier (ex. Documents/SimpleVM) — le navigateur bloque la sélection directe de Documents, Bureau ou Téléchargements."
         );
         try {
           const info = await pickAndLinkPcFolder(
@@ -269,8 +271,9 @@ export function LandingPageClient() {
         );
         return;
       }
+      const alreadySelected = selectedStorageMode === "google-drive";
       setSelectedStorageMode("google-drive");
-      if (!driveState || driveState.needsReconnect) {
+      if (!driveState || driveState.needsReconnect || alreadySelected) {
         setStoragePickerBusy("google-drive");
         try {
           const res = await connectGoogleDrive("/");
@@ -292,13 +295,36 @@ export function LandingPageClient() {
     }
   };
 
+  const handleSwitchDriveAccountForForm = async () => {
+    if (!driveConfigured) return;
+    setStoragePickerBusy("google-drive");
+    setStorageHint(null);
+    try {
+      const res = await connectGoogleDrive("/");
+      if (res.redirected) return;
+      if (res.ok && res.connection) {
+        setDriveState(res.connection);
+        setSelectedStorageMode("google-drive");
+        setStorageHint(
+          `Compte Google Drive changé : ${res.connection.email || "compte actif"}.`
+        );
+      } else if (!res.cancelled) {
+        setStorageHint(
+          res.error || "Impossible de changer de compte Google Drive."
+        );
+      }
+    } finally {
+      setStoragePickerBusy(null);
+    }
+  };
+
   const handleRepickPcFolderForForm = async () => {
     if (!pcSyncSupported) return;
     const abortCtrl = new AbortController();
     pcPickerAbortRef.current = abortCtrl;
     setStoragePickerBusy("pc-folder");
     setStorageHint(
-      "Choisissez un dossier dans la fenêtre système, puis confirmez l'autorisation..."
+      "Astuce : créez ou choisissez un sous-dossier (ex. Documents/SimpleVM) — le navigateur bloque la sélection directe de Documents, Bureau ou Téléchargements."
     );
     try {
       const info = await pickAndLinkPcFolder(
@@ -418,6 +444,7 @@ export function LandingPageClient() {
 
     saveStoredStorageChoice(selectedStorageMode);
     saveLaunchIntent({
+      sessionName: sessionName.trim() || "Ma session Debian",
       credentials: {
         username: username.trim(),
         hostname: hostname.trim(),
@@ -434,6 +461,11 @@ export function LandingPageClient() {
     const target = savedSession ?? savedHome;
     if (!target) return;
     saveLaunchIntent({
+      sessionName:
+        savedSession?.sessionName ||
+        savedHome?.sessionName ||
+        sessionName.trim() ||
+        "Ma session Debian",
       credentials: {
         username: target.username,
         hostname: target.hostname,
@@ -441,9 +473,36 @@ export function LandingPageClient() {
         rootPassword,
       },
       resumeSavedSession: true,
-      storageMode: loadStoredStorageChoice() ?? selectedStorageMode,
+      storageMode:
+        savedSession?.storageMode ||
+        savedHome?.storageMode ||
+        loadStoredStorageChoice() ||
+        selectedStorageMode,
     });
     router.push("/terminal");
+  };
+
+  const resolveSavedStorageSummary = (
+    mode?: StoragePreferenceMode,
+    label?: string,
+    targetUser?: string
+  ): { title: string; icon: "drive" | "pc" | "browser" } => {
+    const effectiveMode = mode || loadStoredStorageChoice() || "browser";
+    if (effectiveMode === "google-drive") {
+      const mail = label || driveState?.email || "compte connecté";
+      return { title: `Google Drive (${mail})`, icon: "drive" };
+    }
+    if (effectiveMode === "pc-folder") {
+      const folder =
+        label ||
+        (linkedPcFolder
+          ? `${linkedPcFolder.parentName}/${getWorkspaceFolderName(
+              targetUser || DEFAULT_CREDENTIALS.username
+            )}`
+          : getWorkspaceFolderName(targetUser || DEFAULT_CREDENTIALS.username));
+      return { title: `Disque PC (${folder})`, icon: "pc" };
+    }
+    return { title: "Navigateur (OPFS)", icon: "browser" };
   };
 
   const handleConfirmedDeleteSession = async (options: {
@@ -487,25 +546,13 @@ export function LandingPageClient() {
           </div>
 
           <div className="flex items-center gap-2">
-            {/* Statut Offline / Online */}
-            <span className="hidden md:inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-full bg-[var(--badge-bg)] text-[var(--badge-text)] border border-[var(--border-subtle)]">
-              {isOfflineReady ? (
-                <>
-                  <HardDrive className="w-3.5 h-3.5 text-emerald-500" />
-                  Prêt hors-ligne
-                </>
-              ) : isOnline ? (
-                <>
-                  <Wifi className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
-                  En ligne
-                </>
-              ) : (
-                <>
-                  <WifiOff className="w-3.5 h-3.5 text-amber-500" />
-                  Hors-ligne
-                </>
-              )}
-            </span>
+            {/* Affiche uniquement le badge Hors-ligne en cas d'absence de réseau */}
+            {!isOnline && (
+              <span className="inline-flex items-center gap-1.5 text-xs font-medium px-3 py-1.5 rounded-full bg-amber-500/10 text-amber-500 border border-amber-500/35">
+                <WifiOff className="w-3.5 h-3.5" />
+                Hors-ligne
+              </span>
+            )}
 
             {canInstallPwa && (
               <button
@@ -628,91 +675,150 @@ export function LandingPageClient() {
           {/* Colonne droite : Reprise OPFS + Formulaire direct de lancement */}
           <div className="lg:col-span-6 space-y-5">
             {/* Carte de reprise en un clic si une session existe dans OPFS */}
-            {!checkingSession && savedSession && (
-              <div className="rounded-2xl border-2 border-[var(--accent-primary)] bg-[var(--bg-secondary)] p-5 shadow-md space-y-4">
-                <div className="flex items-start justify-between gap-3">
-                  <div className="flex items-start gap-3">
-                    <div className="w-10 h-10 rounded-xl bg-[var(--accent-primary)]/15 text-[var(--accent-primary)] flex items-center justify-center shrink-0">
-                      <History className="w-5 h-5" />
+            {!checkingSession && savedSession && (() => {
+              const displayTitle =
+                savedSession.sessionName ||
+                savedHome?.sessionName ||
+                "Ma session Debian";
+              const storageInfo = resolveSavedStorageSummary(
+                savedSession.storageMode || savedHome?.storageMode,
+                savedSession.storageLabel || savedHome?.storageLabel,
+                savedSession.username
+              );
+              const totalSizeBytes =
+                (savedSession.stateSizeBytes || 0) + (savedHome?.sizeBytes || 0);
+              return (
+                <div className="rounded-2xl border-2 border-[var(--accent-primary)] bg-[var(--bg-secondary)] p-5 shadow-md space-y-4">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-start gap-3 min-w-0">
+                      <div className="w-10 h-10 rounded-xl bg-[var(--accent-primary)]/15 text-[var(--accent-primary)] flex items-center justify-center shrink-0">
+                        <History className="w-5 h-5" />
+                      </div>
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h2 className="text-base font-extrabold tracking-tight truncate">
+                            {displayTitle}
+                          </h2>
+                          <span className="text-[11px] font-terminal font-semibold px-2 py-0.5 rounded-md bg-[var(--bg-primary)] border border-[var(--border-subtle)] text-[var(--text-secondary)]">
+                            {savedSession.username}@{savedSession.hostname}
+                          </span>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[var(--text-secondary)]">
+                          <span className="inline-flex items-center gap-1 font-medium">
+                            {storageInfo.icon === "drive" ? (
+                              <Cloud className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+                            ) : storageInfo.icon === "pc" ? (
+                              <FolderCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                            ) : (
+                              <HardDrive className="w-3.5 h-3.5 text-[var(--accent-primary)] shrink-0" />
+                            )}
+                            <span className="truncate">{storageInfo.title}</span>
+                          </span>
+                          <span className="font-terminal text-[var(--text-muted)]">
+                            {savedHome && savedHome.sizeBytes > 0
+                              ? `Fichiers : ${formatBytesSmart(savedHome.sizeBytes)} · Total : ${formatBytesSmart(totalSizeBytes)}`
+                              : `Taille : ${formatBytesSmart(totalSizeBytes)}`}
+                          </span>
+                        </div>
+
+                        <p className="text-[11px] text-[var(--text-muted)]">
+                          Dernière sauvegarde le{" "}
+                          {formatDateFR(savedSession.updatedAt)}
+                        </p>
+                      </div>
                     </div>
-                    <div>
-                      <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--accent-primary)]">
-                        Session sauvegardée dans OPFS
-                      </span>
-                      <h2 className="text-base font-bold font-terminal mt-0.5">
-                        {savedSession.username}@{savedSession.hostname}
-                      </h2>
-                      <p className="text-xs text-[var(--text-muted)] mt-0.5">
-                        Enregistrée automatiquement le{" "}
-                        {formatDateFR(savedSession.updatedAt)}
-                      </p>
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteOpen(true)}
+                      className="p-2 rounded-lg text-[var(--text-muted)] hover:text-red-500 hover:bg-red-500/10 transition-colors cursor-pointer shrink-0"
+                      title="Supprimer définitivement cette session (confirmation requise)"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
                   </div>
+
                   <button
                     type="button"
-                    onClick={() => setConfirmDeleteOpen(true)}
-                    className="p-2 rounded-lg text-[var(--text-muted)] hover:text-red-500 hover:bg-red-500/10 transition-colors cursor-pointer"
-                    title="Supprimer définitivement cette session (confirmation requise)"
+                    onClick={handleResumeSession}
+                    className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-[var(--accent-contrast)] px-4 py-3 text-sm font-bold shadow-sm transition-colors cursor-pointer"
                   >
-                    <Trash2 className="w-4 h-4" />
+                    <Terminal className="w-4 h-4" />
+                    Reprendre « {displayTitle} » en un clic
+                    <ArrowRight className="w-4 h-4" />
                   </button>
                 </div>
-
-                <button
-                  type="button"
-                  onClick={handleResumeSession}
-                  className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-[var(--accent-contrast)] px-4 py-3 text-sm font-bold shadow-sm transition-colors cursor-pointer"
-                >
-                  <Terminal className="w-4 h-4" />
-                  Reprendre ma session en un clic
-                  <ArrowRight className="w-4 h-4" />
-                </button>
-              </div>
-            )}
+              );
+            })()}
 
             {/* Carte de restauration /home après une mise à jour Debian (fichiers + historique préservés) */}
-            {!checkingSession && !savedSession && savedHome && (
-              <div className="rounded-2xl border-2 border-emerald-500/70 bg-[var(--bg-secondary)] p-5 shadow-md space-y-4">
-                <div className="flex items-start justify-between gap-3">
-                  <div className="flex items-start gap-3">
-                    <div className="w-10 h-10 rounded-xl bg-emerald-500/15 text-emerald-500 flex items-center justify-center shrink-0">
-                      <HardDrive className="w-5 h-5" />
+            {!checkingSession && !savedSession && savedHome && (() => {
+              const displayTitle =
+                savedHome.sessionName || "Ma session Debian";
+              const storageInfo = resolveSavedStorageSummary(
+                savedHome.storageMode,
+                savedHome.storageLabel,
+                savedHome.username
+              );
+              return (
+                <div className="rounded-2xl border-2 border-emerald-500/70 bg-[var(--bg-secondary)] p-5 shadow-md space-y-4">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-start gap-3 min-w-0">
+                      <div className="w-10 h-10 rounded-xl bg-emerald-500/15 text-emerald-500 flex items-center justify-center shrink-0">
+                        <HardDrive className="w-5 h-5" />
+                      </div>
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <h2 className="text-base font-extrabold tracking-tight truncate">
+                            {displayTitle}
+                          </h2>
+                          <span className="text-[11px] font-terminal font-semibold px-2 py-0.5 rounded-md bg-[var(--bg-primary)] border border-[var(--border-subtle)] text-[var(--text-secondary)]">
+                            {savedHome.username}@{savedHome.hostname}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[var(--text-secondary)]">
+                          <span className="inline-flex items-center gap-1 font-medium">
+                            {storageInfo.icon === "drive" ? (
+                              <Cloud className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+                            ) : storageInfo.icon === "pc" ? (
+                              <FolderCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                            ) : (
+                              <HardDrive className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                            )}
+                            {storageInfo.title}
+                          </span>
+                          <span className="font-terminal text-[var(--text-muted)]">
+                            Fichiers : {formatBytesSmart(savedHome.sizeBytes)}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-[var(--text-muted)]">
+                          Archive /home du {formatDateFR(savedHome.updatedAt)} —
+                          restaurée automatiquement au démarrage.
+                        </p>
+                      </div>
                     </div>
-                    <div>
-                      <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-500">
-                        Fichiers &amp; historique sauvegardés (OPFS)
-                      </span>
-                      <h2 className="text-base font-bold font-terminal mt-0.5">
-                        {savedHome.username}@{savedHome.hostname}
-                      </h2>
-                      <p className="text-xs text-[var(--text-muted)] mt-0.5">
-                        Archive /home du {formatDateFR(savedHome.updatedAt)} ·{" "}
-                        {formatBytesSmart(savedHome.sizeBytes)} — restaurée
-                        automatiquement sur la nouvelle version.
-                      </p>
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteOpen(true)}
+                      className="p-2 rounded-lg text-[var(--text-muted)] hover:text-red-500 hover:bg-red-500/10 transition-colors cursor-pointer shrink-0"
+                      title="Supprimer définitivement vos fichiers sauvegardés (confirmation requise)"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
                   </div>
+
                   <button
                     type="button"
-                    onClick={() => setConfirmDeleteOpen(true)}
-                    className="p-2 rounded-lg text-[var(--text-muted)] hover:text-red-500 hover:bg-red-500/10 transition-colors cursor-pointer"
-                    title="Supprimer définitivement vos fichiers sauvegardés (confirmation requise)"
+                    onClick={handleResumeSession}
+                    className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white px-4 py-3 text-sm font-bold shadow-sm transition-colors cursor-pointer"
                   >
-                    <Trash2 className="w-4 h-4" />
+                    <Terminal className="w-4 h-4" />
+                    Démarrer « {displayTitle} » et restaurer mes fichiers
+                    <ArrowRight className="w-4 h-4" />
                   </button>
                 </div>
-
-                <button
-                  type="button"
-                  onClick={handleResumeSession}
-                  className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white px-4 py-3 text-sm font-bold shadow-sm transition-colors cursor-pointer"
-                >
-                  <Terminal className="w-4 h-4" />
-                  Démarrer et restaurer mes fichiers
-                  <ArrowRight className="w-4 h-4" />
-                </button>
-              </div>
-            )}
+              );
+            })()}
 
             {/* Formulaire direct : Créer / Lancer une machine Debian */}
             <form
@@ -738,6 +844,25 @@ export function LandingPageClient() {
                   {formError}
                 </div>
               )}
+
+              {/* Nom personnalisé de la session (ex. TP Linux, Projet Bash...) */}
+              <label className="block space-y-1.5">
+                <span className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-secondary)]">
+                  <Tag className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
+                  Nom de la session{" "}
+                  <span className="font-normal text-[var(--text-muted)]">
+                    (ex. TP Linux, Cours Réseau, Projet Bash)
+                  </span>
+                </span>
+                <input
+                  type="text"
+                  maxLength={48}
+                  value={sessionName}
+                  onChange={(e) => setSessionName(e.target.value)}
+                  placeholder="TP Linux"
+                  className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-primary)] px-3.5 py-2.5 text-sm focus:outline-none focus:border-[var(--border-strong)] transition-colors"
+                />
+              </label>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <label className="block space-y-1.5">
@@ -771,6 +896,25 @@ export function LandingPageClient() {
                   />
                 </label>
               </div>
+
+              {/* Nom personnalisé de la session (ex. TP Linux, Projet Bash...) */}
+              <label className="block space-y-1.5">
+                <span className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-secondary)]">
+                  <Tag className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
+                  Nom de la session{" "}
+                  <span className="font-normal text-[var(--text-muted)]">
+                    (ex. TP Linux, Cours Réseau, Projet Bash)
+                  </span>
+                </span>
+                <input
+                  type="text"
+                  maxLength={48}
+                  value={sessionName}
+                  onChange={(e) => setSessionName(e.target.value)}
+                  placeholder="TP Linux"
+                  className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-primary)] px-3.5 py-2.5 text-sm focus:outline-none focus:border-[var(--border-strong)] transition-colors"
+                />
+              </label>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <label className="block space-y-1.5">
@@ -841,6 +985,19 @@ export function LandingPageClient() {
                     <HardDrive className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
                     Où enregistrer automatiquement cette session ?
                   </span>
+                  {selectedStorageMode === "google-drive" &&
+                    driveConfigured &&
+                    driveState &&
+                    !driveState.needsReconnect && (
+                      <button
+                        type="button"
+                        onClick={() => void handleSwitchDriveAccountForForm()}
+                        disabled={storagePickerBusy !== null}
+                        className="text-[11px] font-semibold text-sky-500 hover:underline cursor-pointer"
+                      >
+                        Changer de compte
+                      </button>
+                    )}
                   {selectedStorageMode === "pc-folder" && linkedPcFolder && (
                     <button
                       type="button"

@@ -134,6 +134,9 @@ export default function TerminalWorkspaceClient() {
   const inFlightSavePromiseRef = useRef<Promise<void> | null>(null);
   const isReturningHomeRef = useRef(false);
 
+  const [sessionName, setSessionName] = useState<string>(
+    () => initialIntent.sessionName?.trim() || "Ma session Debian"
+  );
   const [credentials, setCredentials] = useState(initialIntent.credentials);
   const [status, setStatus] = useState<VMLifecycleStatus>("idle");
   const [statusDetail, setStatusDetail] = useState(
@@ -641,6 +644,9 @@ export default function TerminalWorkspaceClient() {
               username: saved.metadata.username,
               hostname: saved.metadata.hostname,
             };
+            if (saved.metadata.sessionName) {
+              setSessionName(saved.metadata.sessionName);
+            }
             setCredentials(restoredCreds);
             setLastSavedAt(saved.metadata.updatedAt);
 
@@ -706,8 +712,11 @@ export default function TerminalWorkspaceClient() {
               if (fromDrive?.buffer) {
                 homeArchiveBuffer = fromDrive.buffer;
                 await opfsStorage.saveUserHomeArchive(fromDrive.buffer, {
+                  sessionName,
                   username: effectiveCredentials.username,
                   hostname: effectiveCredentials.hostname,
+                  storageMode: "google-drive",
+                  storageLabel: currentDrive.email || undefined,
                 });
               }
             }
@@ -790,6 +799,15 @@ export default function TerminalWorkspaceClient() {
         let browserQuotaHit = false;
         const alertBox: { current: StorageAlertState | null } = { current: null };
         const getAlert = (): StorageAlertState | null => alertBox.current;
+        const chosenModeForMeta = activeStorageModeRef.current;
+        const currentDriveForMeta = loadGoogleDriveState();
+        const storageLabelForMeta =
+          chosenModeForMeta === "google-drive"
+            ? currentDriveForMeta?.email || "Google Drive"
+            : chosenModeForMeta === "pc-folder" && linkedPcFolder
+              ? `${linkedPcFolder.parentName}/${linkedPcFolder.workspaceFolderName}`
+              : "Navigateur (OPFS)";
+
         try {
           // 1. Sauvegarde PRIORITAIRE et légère de /home/<user> (.tar.gz) dans OPFS (survit aux updates Debian)
           const homeArchive = await controllerRef.current!
@@ -798,8 +816,11 @@ export default function TerminalWorkspaceClient() {
           if (homeArchive && homeArchive.byteLength > 0) {
             try {
               await opfsStorage.saveUserHomeArchive(homeArchive, {
+                sessionName,
                 username: credentials.username,
                 hostname: credentials.hostname,
+                storageMode: chosenModeForMeta,
+                storageLabel: storageLabelForMeta,
               });
             } catch (homeErr) {
               if (isQuotaExceededError(homeErr)) {
@@ -826,14 +847,18 @@ export default function TerminalWorkspaceClient() {
                 cleanBootStateRef.current = stateBuffer;
               }
               const meta = await opfsStorage.saveUserSession(stateBuffer, {
+                sessionName,
                 username: credentials.username,
                 hostname: credentials.hostname,
                 imageSha256: runtimeConfig.debianImageSha256,
+                storageMode: chosenModeForMeta,
+                storageLabel: storageLabelForMeta,
               });
               saveLaunchIntent({
+                sessionName,
                 credentials,
                 resumeSavedSession: true,
-                storageMode: activeStorageModeRef.current,
+                storageMode: chosenModeForMeta,
               });
               setLastSavedAt(meta.updatedAt);
             } catch (stateErr) {
@@ -1182,6 +1207,10 @@ export default function TerminalWorkspaceClient() {
       setLinkedPcFolder(info);
       setStorageAlert(null);
       await applyStorageLockState(false);
+      void opfsStorage.patchSavedSessionMetadata({
+        storageMode: "pc-folder",
+        storageLabel: `${info.parentName}/${info.workspaceFolderName}`,
+      });
       const instantMsg = `Dossier ${info.parentName}/${info.workspaceFolderName} lié · synchronisation en cours...`;
       setPcSyncFeedback(instantMsg);
       flashFeedback(`Dossier ${info.workspaceFolderName} lié`);
@@ -1219,6 +1248,10 @@ export default function TerminalWorkspaceClient() {
       setLinkedPcFolder(activeInfo);
       setStorageAlert(null);
       await applyStorageLockState(false);
+      void opfsStorage.patchSavedSessionMetadata({
+        storageMode: "pc-folder",
+        storageLabel: `${activeInfo.parentName}/${activeInfo.workspaceFolderName}`,
+      });
       const instantMsg = `Disque PC ${activeInfo.workspaceFolderName} activé · synchronisation en cours...`;
       setPcSyncFeedback(instantMsg);
       flashFeedback(`Stockage basculé sur ${activeInfo.workspaceFolderName}`);
@@ -1305,46 +1338,75 @@ export default function TerminalWorkspaceClient() {
     void syncAfterDriveConnected(pendingDrive);
   }, [status, syncAfterDriveConnected]);
 
-  const handleConnectDrive = useCallback(async () => {
-    // Si Google Drive est déjà connecté, bascule simplement dessus en 1 clic sans redemander OAuth
-    const existing = loadGoogleDriveState();
-    if (existing && !existing.needsReconnect) {
-      saveStoredStorageChoice("google-drive");
-      setActiveStorageMode("google-drive");
-      setDriveState(existing);
-      setStorageAlert(null);
-      await applyStorageLockState(false);
-      const msg = `Stockage basculé sur Google Drive (${existing.email || "compte actif"})`;
-      setDriveFeedback(msg);
-      flashFeedback(msg);
-      void syncAfterDriveConnected(existing);
-      return;
-    }
-
-    setDriveBusy(true);
-    setDriveFeedback(null);
-    try {
-      const res = await connectGoogleDrive("/terminal");
-      if (res.redirected || res.cancelled) return;
-      if (!res.ok || !res.connection) {
-        setDriveFeedback(
-          res.error || "Impossible de connecter Google Drive."
-        );
+  const handleConnectDrive = useCallback(
+    async (forceAccountSwitch = false) => {
+      // Si Google Drive est déjà connecté (et pas de demande explicite de changement de compte),
+      // bascule simplement dessus en 1 clic sans redemander OAuth
+      const existing = loadGoogleDriveState();
+      if (!forceAccountSwitch && existing && !existing.needsReconnect) {
+        saveStoredStorageChoice("google-drive");
+        setActiveStorageMode("google-drive");
+        setDriveState(existing);
+        setStorageAlert(null);
+        await applyStorageLockState(false);
+        void opfsStorage.patchSavedSessionMetadata({
+          storageMode: "google-drive",
+          storageLabel: existing.email || "Google Drive",
+        });
+        const msg = `Stockage basculé sur Google Drive (${existing.email || "compte actif"})`;
+        setDriveFeedback(msg);
+        flashFeedback(msg);
+        void syncAfterDriveConnected(existing);
         return;
       }
-      saveStoredStorageChoice("google-drive");
-      setActiveStorageMode("google-drive");
-      setDriveState(res.connection);
-      setStorageAlert(null);
-      await applyStorageLockState(false);
-      const msg = `Google Drive connecté (${res.connection.email || "compte vérifié"}) · synchro auto active`;
-      setDriveFeedback(msg);
-      flashFeedback(msg);
-      void syncAfterDriveConnected(res.connection);
-    } finally {
-      setDriveBusy(false);
-    }
-  }, [flashFeedback, syncAfterDriveConnected]);
+
+      setDriveBusy(true);
+      setDriveFeedback(null);
+      try {
+        const res = await connectGoogleDrive("/terminal");
+        if (res.redirected || res.cancelled) return;
+        if (!res.ok || !res.connection) {
+          setDriveFeedback(
+            res.error || "Impossible de connecter Google Drive."
+          );
+          return;
+        }
+        saveStoredStorageChoice("google-drive");
+        setActiveStorageMode("google-drive");
+        setDriveState(res.connection);
+        setStorageAlert(null);
+        await applyStorageLockState(false);
+        void opfsStorage.patchSavedSessionMetadata({
+          storageMode: "google-drive",
+          storageLabel: res.connection.email || "Google Drive",
+        });
+        const msg = `Google Drive connecté (${res.connection.email || "compte vérifié"}) · synchro auto active`;
+        setDriveFeedback(msg);
+        flashFeedback(msg);
+        void syncAfterDriveConnected(res.connection);
+      } finally {
+        setDriveBusy(false);
+      }
+    },
+    [applyStorageLockState, flashFeedback, syncAfterDriveConnected]
+  );
+
+  const handleUpdateSessionName = useCallback(
+    async (nextName: string) => {
+      const cleaned = nextName.trim().slice(0, 48) || "Ma session Debian";
+      setSessionName(cleaned);
+      saveUserPreferences({ sessionName: cleaned });
+      saveLaunchIntent({
+        sessionName: cleaned,
+        credentials,
+        resumeSavedSession: true,
+        storageMode: activeStorageModeRef.current,
+      });
+      await opfsStorage.patchSavedSessionMetadata({ sessionName: cleaned });
+      flashFeedback(`Session renommée : ${cleaned}`);
+    },
+    [credentials, flashFeedback]
+  );
 
   const handleDisconnectDrive = useCallback(() => {
     disconnectGoogleDrive();
@@ -1377,6 +1439,10 @@ export default function TerminalWorkspaceClient() {
     setPcSyncFeedback(null);
     setDriveFeedback(null);
     await applyStorageLockState(false);
+    void opfsStorage.patchSavedSessionMetadata({
+      storageMode: "browser",
+      storageLabel: "Navigateur (OPFS)",
+    });
     flashFeedback("Stockage basculé sur le navigateur (~2 Go) uniquement");
     void refreshStorageQuotas();
   }, [applyStorageLockState, flashFeedback, refreshStorageQuotas]);
@@ -2380,12 +2446,14 @@ export default function TerminalWorkspaceClient() {
           terminalHandleRef.current?.focus();
         }}
         vmStatus={status}
+        currentSessionName={sessionName}
         currentUsername={credentials.username}
         currentHostname={credentials.hostname}
         currentRelayUrl={relayUrl}
         currentRelayType={relayType}
         lastSavedAt={lastSavedAt}
         isSavingSession={isSavingSession}
+        onUpdateSessionName={handleUpdateSessionName}
         onHotUpdateUsername={handleHotUpdateUsername}
         onHotUpdateHostname={handleHotUpdateHostname}
         onHotUpdatePasswords={handleHotUpdatePasswords}
@@ -2399,7 +2467,8 @@ export default function TerminalWorkspaceClient() {
         driveQuota={driveQuota}
         driveBusy={driveBusy}
         driveFeedback={driveFeedback}
-        onConnectDrive={handleConnectDrive}
+        onConnectDrive={() => handleConnectDrive(false)}
+        onSwitchDriveAccount={() => handleConnectDrive(true)}
         onDisconnectDrive={handleDisconnectDrive}
         pcSyncSupported={pcSyncSupported}
         linkedPcFolderLabel={
