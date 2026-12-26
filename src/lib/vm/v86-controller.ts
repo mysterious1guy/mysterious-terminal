@@ -92,6 +92,7 @@ export class V86DebianController {
   private destroyed = false;
 
   // Flux UTF-8 port série 0 (terminal principal)
+  private readonly serial0Encoder = new TextEncoder();
   private serial0Decoder = new TextDecoder("utf-8", { fatal: false });
   private serial0ByteQueue: number[] = [];
   private serial0FlushTimer: ReturnType<typeof setTimeout> | null = null;
@@ -338,11 +339,11 @@ export class V86DebianController {
             this.phase = "revealed";
             this.setStatus("ready", "Session Debian restaurée.");
             this.callbacks.onReady?.();
-            // Affiche un prompt propre sans envoyer Ctrl+L (évite tout artefact ^L)
+            // Redessine le vrai prompt Bash (vrai $PWD + vrai tampon readline, zéro désynchronisation)
             setTimeout(() => {
               if (!this.destroyed && this.emulator) {
-                this.syncTerminalSize(this.geometry);
-                this.renderCleanPromptInXterm();
+                this.syncTerminalSize(this.geometry, true);
+                this.sendSerial0Utf8("\x0c");
                 if (this.credentials) {
                   void this.sendControlScript(
                     buildEnsureExitHookScript(
@@ -643,7 +644,7 @@ export class V86DebianController {
       if (!this.destroyed && this.phase === "switching-to-user") {
         this.revealTerminal();
       }
-    }, 45_000);
+    }, 65_000);
   }
 
   private renderCleanPromptInXterm(): void {
@@ -817,6 +818,21 @@ export class V86DebianController {
   }
 
   /**
+   * Envoie une chaîne UTF-8 correctement encodée en octets sur /dev/ttyS0.
+   * IMPORTANT : `v86.serial0_send()` utilise `charCodeAt()` (Latin-1), ce qui corrompt
+   * les accents français (`é`, `è`, `à`, `ç`...) en octets UTF-8 invalides (`0xE9`),
+   * désynchronise readline/xterm et permet à Backspace d'effacer la fin du prompt (`:~$ `).
+   */
+  private sendSerial0Utf8(text: string): void {
+    if (!this.emulator || this.destroyed || !text) return;
+    if (typeof this.emulator.serial_send_bytes === "function") {
+      this.emulator.serial_send_bytes(0, this.serial0Encoder.encode(text));
+    } else {
+      this.emulator.serial0_send(text);
+    }
+  }
+
+  /**
    * Envoie des données brutes saisies ou collées dans xterm.js vers /dev/ttyS0.
    */
   public sendInput(data: string): void {
@@ -828,7 +844,7 @@ export class V86DebianController {
     ) {
       return;
     }
-    this.emulator.serial0_send(data);
+    this.sendSerial0Utf8(data);
   }
 
   private enqueueControlTask<T>(task: () => Promise<T>): Promise<T> {
@@ -1085,7 +1101,7 @@ export class V86DebianController {
    */
   public cdInTerminal(dirPath: string): void {
     if (!this.emulator || this.destroyed || this.phase !== "revealed") return;
-    this.emulator.serial0_send(`cd ${posixSingleQuote(dirPath)}\n`);
+    this.sendSerial0Utf8(`cd ${posixSingleQuote(dirPath)}\n`);
   }
 
   public syncTerminalSize(geometry: TerminalGeometry, force = false): void {
@@ -1131,7 +1147,7 @@ export class V86DebianController {
       }
       // Recharge bash in-place (en conservant $PWD) afin que \h relise immédiatement le nouveau hostname
       if (options?.reloadShell !== false) {
-        this.emulator?.serial0_send(" clear && exec bash -l\n");
+        this.sendSerial0Utf8(" clear && exec bash -l\n");
       }
       return {
         ok: true,
@@ -1208,7 +1224,7 @@ export class V86DebianController {
         this.credentials.username = cleanNew;
       }
       // Bascule immédiate et propre de la session active vers le nouvel utilisateur (sans laisser la commande à l'écran)
-      this.emulator?.serial0_send(
+      this.sendSerial0Utf8(
         ` clear && exec sudo -n "$(command -v su || echo /bin/su)" - ${posixSingleQuote(cleanNew)}\n`
       );
       setTimeout(() => {

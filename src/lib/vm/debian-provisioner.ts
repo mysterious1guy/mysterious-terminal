@@ -365,7 +365,7 @@ export function buildSwitchToUserCommand(
 ): string {
   const cols = Math.max(20, Math.min(300, Math.round(geometry.cols || 80)));
   const rows = Math.max(8, Math.min(120, Math.round(geometry.rows || 24)));
-  return `stty rows ${rows} cols ${cols} 2>/dev/null; export TERM=xterm-256color; history -c 2>/dev/null; exec su - ${posixSingleQuote(username.trim())}\n`;
+  return `stty iutf8 rows ${rows} cols ${cols} 2>/dev/null; export TERM=xterm-256color; history -c 2>/dev/null; exec su - ${posixSingleQuote(username.trim())}\n`;
 }
 
 /**
@@ -477,7 +477,7 @@ fi
 export function buildHotResizeScript(geometry: TerminalGeometry): string {
   const cols = Math.max(20, Math.min(300, Math.round(geometry.cols || 80)));
   const rows = Math.max(8, Math.min(120, Math.round(geometry.rows || 24)));
-  return `stty -F /dev/ttyS0 rows ${rows} cols ${cols} 2>/dev/null || true
+  return `stty -F /dev/ttyS0 iutf8 rows ${rows} cols ${cols} 2>/dev/null || true
 for p in $(ps -t ttyS0 -o pid= 2>/dev/null); do kill -WINCH "$p" 2>/dev/null || true; done
 `;
 }
