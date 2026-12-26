@@ -81,63 +81,118 @@ export function isPcFolderSyncSupported(): boolean {
   return typeof (window as DirectoryPickerWindow).showDirectoryPicker === "function";
 }
 
-function openHandleDb(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    if (typeof indexedDB === "undefined") {
-      reject(new Error("IndexedDB indisponible."));
-      return;
-    }
-    const req = indexedDB.open(HANDLE_DB_NAME, HANDLE_DB_VERSION);
-    req.onupgradeneeded = () => {
-      const db = req.result;
-      if (!db.objectStoreNames.contains(HANDLE_STORE)) {
-        db.createObjectStore(HANDLE_STORE);
+function withTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  timeoutMessage: string
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(timeoutMessage));
+    }, timeoutMs);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
       }
-    };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () =>
-      reject(req.error ?? new Error("Échec d'ouverture IndexedDB handles."));
+    );
   });
+}
+
+function openHandleDb(): Promise<IDBDatabase> {
+  return withTimeout(
+    new Promise<IDBDatabase>((resolve, reject) => {
+      if (typeof indexedDB === "undefined") {
+        reject(new Error("IndexedDB indisponible."));
+        return;
+      }
+      const req = indexedDB.open(HANDLE_DB_NAME, HANDLE_DB_VERSION);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(HANDLE_STORE)) {
+          db.createObjectStore(HANDLE_STORE);
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () =>
+        reject(req.error ?? new Error("Échec d'ouverture IndexedDB handles."));
+      req.onblocked = () =>
+        reject(new Error("Base IndexedDB temporairement bloquée par un autre onglet."));
+    }),
+    5_000,
+    "Délai dépassé lors de l'ouverture du stockage local."
+  );
 }
 
 async function saveDirHandle(handle: FileSystemDirectoryHandle): Promise<void> {
   const db = await openHandleDb();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction(HANDLE_STORE, "readwrite");
-    tx.objectStore(HANDLE_STORE).put(handle, LINKED_DIR_KEY);
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error ?? new Error("Écriture handle échouée."));
-  });
+  try {
+    await withTimeout(
+      new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(HANDLE_STORE, "readwrite");
+        tx.objectStore(HANDLE_STORE).put(handle, LINKED_DIR_KEY);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () =>
+          reject(tx.error ?? new Error("Écriture handle échouée."));
+        tx.onabort = () =>
+          reject(tx.error ?? new Error("Écriture handle annulée."));
+      }),
+      5_000,
+      "Impossible d'enregistrer le lien du dossier dans le navigateur."
+    );
+  } finally {
+    db.close();
+  }
 }
 
 async function loadDirHandle(): Promise<FileSystemDirectoryHandle | null> {
+  let db: IDBDatabase | null = null;
   try {
-    const db = await openHandleDb();
-    return await new Promise((resolve) => {
-      const tx = db.transaction(HANDLE_STORE, "readonly");
-      const req = tx.objectStore(HANDLE_STORE).get(LINKED_DIR_KEY);
-      req.onsuccess = () => {
-        const res = req.result;
-        resolve(res && typeof res === "object" && "kind" in res ? res : null);
-      };
-      req.onerror = () => resolve(null);
-    });
+    db = await openHandleDb();
+    return await withTimeout(
+      new Promise<FileSystemDirectoryHandle | null>((resolve) => {
+        const tx = db!.transaction(HANDLE_STORE, "readonly");
+        const req = tx.objectStore(HANDLE_STORE).get(LINKED_DIR_KEY);
+        req.onsuccess = () => {
+          const res = req.result;
+          resolve(res && typeof res === "object" && "kind" in res ? res : null);
+        };
+        req.onerror = () => resolve(null);
+        tx.onabort = () => resolve(null);
+      }),
+      4_000,
+      "Timeout lecture handle."
+    );
   } catch {
     return null;
+  } finally {
+    db?.close();
   }
 }
 
 export async function unlinkPcFolder(): Promise<void> {
+  let db: IDBDatabase | null = null;
   try {
-    const db = await openHandleDb();
-    await new Promise<void>((resolve) => {
-      const tx = db.transaction(HANDLE_STORE, "readwrite");
-      tx.objectStore(HANDLE_STORE).delete(LINKED_DIR_KEY);
-      tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
-    });
+    db = await openHandleDb();
+    await withTimeout(
+      new Promise<void>((resolve) => {
+        const tx = db!.transaction(HANDLE_STORE, "readwrite");
+        tx.objectStore(HANDLE_STORE).delete(LINKED_DIR_KEY);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+        tx.onabort = () => resolve();
+      }),
+      4_000,
+      "Timeout suppression handle."
+    );
   } catch {
     // Ignore
+  } finally {
+    db?.close();
   }
 }
 
@@ -149,11 +204,19 @@ export async function ensurePcFolderPermission(
   const h = handle as PermissionCapableHandle;
   try {
     if (typeof h.queryPermission === "function") {
-      const state = await h.queryPermission({ mode });
+      const state = await withTimeout(
+        h.queryPermission({ mode }),
+        4_000,
+        "Timeout queryPermission."
+      );
       if (state === "granted") return true;
     }
     if (promptUser && typeof h.requestPermission === "function") {
-      const state = await h.requestPermission({ mode });
+      const state = await withTimeout(
+        h.requestPermission({ mode }),
+        15_000,
+        "La fenêtre de confirmation d'accès au dossier n'a pas répondu."
+      );
       return state === "granted";
     }
   } catch {
@@ -177,8 +240,88 @@ export async function getLinkedPcFolder(
   };
 }
 
+/**
+ * Appelle `showDirectoryPicker` avec protection anti-blocage :
+ * certains navigateurs intégrés (webview Electron/IDE ou fenêtres Linux sans bulle
+ * de confirmation) laissent la promesse `showDirectoryPicker` suspendue indéfiniment
+ * après la fermeture de la boîte système. Dès que la fenêtre reprend le focus, on
+ * laisse 10 s pour valider une éventuelle bulle de permission navigateur avant d'abandonner proprement.
+ */
+function pickDirectorySafely(
+  picker: NonNullable<DirectoryPickerWindow["showDirectoryPicker"]>,
+  signal?: AbortSignal
+): Promise<FileSystemDirectoryHandle> {
+  return new Promise<FileSystemDirectoryHandle>((resolve, reject) => {
+    let settled = false;
+    let sawBlur = false;
+    let postFocusTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const cleanup = () => {
+      if (postFocusTimer) {
+        clearTimeout(postFocusTimer);
+        postFocusTimer = null;
+      }
+      window.removeEventListener("blur", onBlur);
+      window.removeEventListener("focus", onFocus);
+      signal?.removeEventListener("abort", onAbort);
+    };
+
+    const done = (fn: () => void) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      fn();
+    };
+
+    const onBlur = () => {
+      sawBlur = true;
+      if (postFocusTimer) {
+        clearTimeout(postFocusTimer);
+        postFocusTimer = null;
+      }
+    };
+
+    const onFocus = () => {
+      if (!sawBlur || settled) return;
+      if (postFocusTimer) clearTimeout(postFocusTimer);
+      postFocusTimer = setTimeout(() => {
+        done(() =>
+          reject(
+            new Error(
+              "Ce navigateur n'a pas affiché la confirmation d'écriture sur le disque (fréquent dans un navigateur intégré). Utilisez Chrome/Edge classique ou choisissez Google Drive."
+            )
+          )
+        );
+      }, 10_000);
+    };
+
+    const onAbort = () => {
+      done(() => reject(new DOMException("Sélection annulée.", "AbortError")));
+    };
+
+    if (signal?.aborted) {
+      onAbort();
+      return;
+    }
+
+    window.addEventListener("blur", onBlur);
+    window.addEventListener("focus", onFocus);
+    signal?.addEventListener("abort", onAbort);
+
+    picker({
+      id: "simple-vm-home",
+      mode: "readwrite",
+      startIn: "documents",
+    }).then(
+      (handle) => done(() => resolve(handle)),
+      (err) => done(() => reject(err))
+    );
+  });
+}
+
 export async function pickAndLinkPcFolder(
-  username = "etudiant"
+  username = "etudiant",
+  signal?: AbortSignal
 ): Promise<LinkedPcFolderInfo | null> {
   if (!isPcFolderSyncSupported()) {
     throw new Error(
@@ -187,17 +330,22 @@ export async function pickAndLinkPcFolder(
   }
   const picker = (window as DirectoryPickerWindow).showDirectoryPicker!;
   try {
-    const parentHandle = await picker({
-      id: "simple-vm-home",
-      mode: "readwrite",
-      startIn: "documents",
-    });
+    const parentHandle = await pickDirectorySafely(picker, signal);
     const granted = await ensurePcFolderPermission(parentHandle, "readwrite", true);
-    if (!granted) return null;
+    if (!granted) {
+      throw new Error(
+        "L'autorisation d'écriture dans ce dossier n'a pas été accordée par le navigateur. Réessayez dans Chrome/Edge ou utilisez Google Drive."
+      );
+    }
     const workspaceFolderName = getWorkspaceFolderName(username);
     // Crée immédiatement le sous-dossier dédié SimpleVM-<username> dans le dossier choisi
-    await parentHandle.getDirectoryHandle(workspaceFolderName, { create: true });
-    await saveDirHandle(parentHandle);
+    await withTimeout(
+      parentHandle.getDirectoryHandle(workspaceFolderName, { create: true }),
+      8_000,
+      "Impossible de créer le sous-dossier SimpleVM dans ce répertoire (vérifiez les permissions)."
+    );
+    // Sauvegarde le handle dans IndexedDB (non bloquant si mode privé/webview refuse la persistance IDB)
+    await saveDirHandle(parentHandle).catch(() => undefined);
     return {
       parentName: parentHandle.name,
       workspaceFolderName,

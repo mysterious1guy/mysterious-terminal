@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   ArrowRight,
@@ -117,9 +117,21 @@ export function LandingPageClient() {
     useState<GoogleDriveConnectionState | null>(null);
   const [selectedStorageMode, setSelectedStorageMode] =
     useState<StoragePreferenceMode>("browser");
-  const [storagePickerBusy, setStoragePickerBusy] = useState(false);
+  const [storagePickerBusy, setStoragePickerBusy] = useState<
+    null | "pc-folder" | "google-drive"
+  >(null);
   const [storageHint, setStorageHint] = useState<string | null>(null);
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
+  const pcPickerAbortRef = useRef<AbortController | null>(null);
+
+  const cancelStoragePicker = () => {
+    pcPickerAbortRef.current?.abort();
+    pcPickerAbortRef.current = null;
+    setStoragePickerBusy(null);
+    setStorageHint(
+      "Sélection annulée. Vous pouvez choisir Google Drive, le navigateur (~2 Go) ou réessayer."
+    );
+  };
 
   useEffect(() => {
     const prefs = loadUserPreferences();
@@ -204,16 +216,24 @@ export function LandingPageClient() {
       }
       setSelectedStorageMode("pc-folder");
       if (!linkedPcFolder) {
-        setStoragePickerBusy(true);
+        const abortCtrl = new AbortController();
+        pcPickerAbortRef.current = abortCtrl;
+        setStoragePickerBusy("pc-folder");
+        setStorageHint(
+          "Choisissez un dossier dans la fenêtre système, puis confirmez l'autorisation du navigateur..."
+        );
         try {
           const info = await pickAndLinkPcFolder(
-            username.trim() || DEFAULT_CREDENTIALS.username
+            username.trim() || DEFAULT_CREDENTIALS.username,
+            abortCtrl.signal
           );
           if (info) {
             setLinkedPcFolder(info);
             setStorageHint(
               `Dossier ${info.parentName}/${info.workspaceFolderName} prêt pour cette session.`
             );
+          } else {
+            setStorageHint(null);
           }
         } catch (err) {
           setStorageHint(
@@ -222,7 +242,10 @@ export function LandingPageClient() {
               : "Impossible d'autoriser ce dossier sur votre PC."
           );
         } finally {
-          setStoragePickerBusy(false);
+          if (pcPickerAbortRef.current === abortCtrl) {
+            pcPickerAbortRef.current = null;
+          }
+          setStoragePickerBusy(null);
         }
       }
       return;
@@ -237,7 +260,7 @@ export function LandingPageClient() {
       }
       setSelectedStorageMode("google-drive");
       if (!driveState || driveState.needsReconnect) {
-        setStoragePickerBusy(true);
+        setStoragePickerBusy("google-drive");
         try {
           const res = await connectGoogleDrive("/");
           if (res.redirected) return;
@@ -252,7 +275,7 @@ export function LandingPageClient() {
             );
           }
         } finally {
-          setStoragePickerBusy(false);
+          setStoragePickerBusy(null);
         }
       }
     }
@@ -260,11 +283,16 @@ export function LandingPageClient() {
 
   const handleRepickPcFolderForForm = async () => {
     if (!pcSyncSupported) return;
-    setStoragePickerBusy(true);
-    setStorageHint(null);
+    const abortCtrl = new AbortController();
+    pcPickerAbortRef.current = abortCtrl;
+    setStoragePickerBusy("pc-folder");
+    setStorageHint(
+      "Choisissez un dossier dans la fenêtre système, puis confirmez l'autorisation..."
+    );
     try {
       const info = await pickAndLinkPcFolder(
-        username.trim() || DEFAULT_CREDENTIALS.username
+        username.trim() || DEFAULT_CREDENTIALS.username,
+        abortCtrl.signal
       );
       if (info) {
         setLinkedPcFolder(info);
@@ -272,13 +300,18 @@ export function LandingPageClient() {
         setStorageHint(
           `Dossier ${info.parentName}/${info.workspaceFolderName} sélectionné.`
         );
+      } else {
+        setStorageHint(null);
       }
     } catch (err) {
       setStorageHint(
         err instanceof Error ? err.message : "Impossible d'autoriser ce dossier."
       );
     } finally {
-      setStoragePickerBusy(false);
+      if (pcPickerAbortRef.current === abortCtrl) {
+        pcPickerAbortRef.current = null;
+      }
+      setStoragePickerBusy(null);
     }
   };
 
@@ -316,9 +349,14 @@ export function LandingPageClient() {
         return;
       }
       if (!linkedPcFolder) {
-        setStoragePickerBusy(true);
+        const abortCtrl = new AbortController();
+        pcPickerAbortRef.current = abortCtrl;
+        setStoragePickerBusy("pc-folder");
         try {
-          const info = await pickAndLinkPcFolder(username.trim());
+          const info = await pickAndLinkPcFolder(
+            username.trim(),
+            abortCtrl.signal
+          );
           if (!info) {
             setStorageHint(
               "Choisissez un dossier sur votre PC ou sélectionnez un autre mode de sauvegarde pour démarrer."
@@ -334,7 +372,10 @@ export function LandingPageClient() {
           );
           return;
         } finally {
-          setStoragePickerBusy(false);
+          if (pcPickerAbortRef.current === abortCtrl) {
+            pcPickerAbortRef.current = null;
+          }
+          setStoragePickerBusy(null);
         }
       }
     } else if (selectedStorageMode === "google-drive") {
@@ -345,7 +386,7 @@ export function LandingPageClient() {
         return;
       }
       if (!driveState || driveState.needsReconnect) {
-        setStoragePickerBusy(true);
+        setStoragePickerBusy("google-drive");
         try {
           const res = await connectGoogleDrive("/");
           if (res.redirected) return;
@@ -359,7 +400,7 @@ export function LandingPageClient() {
           }
           setDriveState(res.connection);
         } finally {
-          setStoragePickerBusy(false);
+          setStoragePickerBusy(null);
         }
       }
     }
@@ -792,7 +833,7 @@ export function LandingPageClient() {
                     <button
                       type="button"
                       onClick={() => void handleRepickPcFolderForForm()}
-                      disabled={storagePickerBusy}
+                      disabled={storagePickerBusy !== null}
                       className="text-[11px] font-semibold text-[var(--accent-primary)] hover:underline cursor-pointer"
                     >
                       Changer de dossier
@@ -804,7 +845,7 @@ export function LandingPageClient() {
                   {/* 1. Google Drive */}
                   <button
                     type="button"
-                    disabled={storagePickerBusy}
+                    disabled={storagePickerBusy !== null}
                     onClick={() => void handleSelectStorageOption("google-drive")}
                     className={`rounded-xl border p-2.5 text-left transition-all cursor-pointer space-y-1 ${
                       selectedStorageMode === "google-drive"
@@ -816,7 +857,11 @@ export function LandingPageClient() {
                   >
                     <div className="flex items-center justify-between gap-1">
                       <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[var(--text-primary)]">
-                        <Cloud className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+                        {storagePickerBusy === "google-drive" ? (
+                          <Loader2 className="w-3.5 h-3.5 text-sky-500 animate-spin shrink-0" />
+                        ) : (
+                          <Cloud className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+                        )}
                         Google Drive
                       </span>
                       {selectedStorageMode === "google-drive" && (
@@ -835,7 +880,7 @@ export function LandingPageClient() {
                   {/* 2. Disque PC */}
                   <button
                     type="button"
-                    disabled={storagePickerBusy}
+                    disabled={storagePickerBusy !== null}
                     onClick={() => void handleSelectStorageOption("pc-folder")}
                     className={`rounded-xl border p-2.5 text-left transition-all cursor-pointer space-y-1 ${
                       selectedStorageMode === "pc-folder"
@@ -847,7 +892,9 @@ export function LandingPageClient() {
                   >
                     <div className="flex items-center justify-between gap-1">
                       <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[var(--text-primary)]">
-                        {linkedPcFolder ? (
+                        {storagePickerBusy === "pc-folder" ? (
+                          <Loader2 className="w-3.5 h-3.5 text-emerald-500 animate-spin shrink-0" />
+                        ) : linkedPcFolder ? (
                           <FolderCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
                         ) : (
                           <FolderPlus className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
@@ -861,20 +908,22 @@ export function LandingPageClient() {
                     <p className="text-[10px] leading-snug text-[var(--text-muted)] truncate">
                       {!pcSyncSupported
                         ? "Chrome / Edge PC"
-                        : linkedPcFolder
-                          ? `${linkedPcFolder.parentName}/${getWorkspaceFolderName(
-                              username || DEFAULT_CREDENTIALS.username
-                            )}`
-                          : `Dossier ${getWorkspaceFolderName(
-                              username || DEFAULT_CREDENTIALS.username
-                            )}`}
+                        : storagePickerBusy === "pc-folder"
+                          ? "En attente du dossier..."
+                          : linkedPcFolder
+                            ? `${linkedPcFolder.parentName}/${getWorkspaceFolderName(
+                                username || DEFAULT_CREDENTIALS.username
+                              )}`
+                            : `Dossier ${getWorkspaceFolderName(
+                                username || DEFAULT_CREDENTIALS.username
+                              )}`}
                     </p>
                   </button>
 
                   {/* 3. Navigateur (~2 Go) */}
                   <button
                     type="button"
-                    disabled={storagePickerBusy}
+                    disabled={storagePickerBusy !== null}
                     onClick={() => void handleSelectStorageOption("browser")}
                     className={`rounded-xl border p-2.5 text-left transition-all cursor-pointer space-y-1 ${
                       selectedStorageMode === "browser"
@@ -898,22 +947,27 @@ export function LandingPageClient() {
                 </div>
 
                 {storageHint && (
-                  <p className="text-[11px] leading-relaxed text-[var(--text-secondary)] bg-[var(--bg-secondary)] border border-[var(--border-subtle)] rounded-lg px-3 py-2">
-                    {storageHint}
-                  </p>
+                  <div className="flex items-start justify-between gap-2 text-[11px] leading-relaxed text-[var(--text-secondary)] bg-[var(--bg-secondary)] border border-[var(--border-subtle)] rounded-lg px-3 py-2">
+                    <span>{storageHint}</span>
+                    {storagePickerBusy !== null && (
+                      <button
+                        type="button"
+                        onClick={cancelStoragePicker}
+                        className="shrink-0 font-bold text-red-500 hover:underline cursor-pointer"
+                      >
+                        Annuler
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
 
               <button
                 type="submit"
-                disabled={storagePickerBusy}
+                disabled={storagePickerBusy !== null}
                 className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] disabled:opacity-60 text-[var(--accent-contrast)] px-5 py-3.5 text-sm font-bold shadow-md transition-colors cursor-pointer"
               >
-                {storagePickerBusy ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <Terminal className="w-4 h-4" />
-                )}
+                <Terminal className="w-4 h-4" />
                 Lancer le Terminal
                 <ArrowRight className="w-4 h-4" />
               </button>
