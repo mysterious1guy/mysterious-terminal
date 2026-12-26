@@ -1126,6 +1126,7 @@ export default function TerminalWorkspaceClient() {
       linkedPcFolder,
       refreshStorageQuotas,
       runtimeConfig.debianImageSha256,
+      sessionName,
       status,
       storageWriteLocked,
     ]
@@ -1551,7 +1552,10 @@ export default function TerminalWorkspaceClient() {
     isReturningHomeRef.current = true;
     try {
       if (controllerRef.current && status === "ready") {
-        await handleSaveSession(true);
+        await Promise.race([
+          handleSaveSession(true),
+          new Promise<void>((resolve) => window.setTimeout(resolve, 12_000)),
+        ]);
       }
     } finally {
       isReturningHomeRef.current = false;
@@ -1566,10 +1570,16 @@ export default function TerminalWorkspaceClient() {
     isReturningHomeRef.current = true;
     try {
       if (controllerRef.current && status === "ready") {
-        await handleSaveSession(true);
+        await Promise.race([
+          handleSaveSession(true),
+          new Promise<void>((resolve) => window.setTimeout(resolve, 12_000)),
+        ]);
       }
       if (controllerRef.current) {
-        await controllerRef.current.destroy();
+        await Promise.race([
+          controllerRef.current.destroy(),
+          new Promise<void>((resolve) => window.setTimeout(resolve, 3_000)),
+        ]);
         controllerRef.current = null;
       }
     } finally {
