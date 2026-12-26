@@ -952,25 +952,6 @@ export function LandingPageClient() {
                 </label>
               </div>
 
-              {/* Nom personnalisé de la session (ex. TP Linux, Projet Bash...) */}
-              <label className="block space-y-1.5">
-                <span className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-secondary)]">
-                  <Tag className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
-                  Nom de la session{" "}
-                  <span className="font-normal text-[var(--text-muted)]">
-                    (ex. TP Linux, Cours Réseau, Projet Bash)
-                  </span>
-                </span>
-                <input
-                  type="text"
-                  maxLength={48}
-                  value={sessionName}
-                  onChange={(e) => setSessionName(e.target.value)}
-                  placeholder="TP Linux"
-                  className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-primary)] px-3.5 py-2.5 text-sm focus:outline-none focus:border-[var(--border-strong)] transition-colors"
-                />
-              </label>
-
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                 <label className="block space-y-1.5">
                   <span className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-secondary)]">
