@@ -61,6 +61,10 @@ import {
   type LinkedPcFolderInfo,
   type PcFolderBlockInfo,
 } from "@/lib/storage/pc-folder-sync";
+import {
+  broadcastAppSync,
+  subscribeAppSync,
+} from "@/lib/storage/tab-sync";
 import { PcFolderBrowserTip } from "@/components/storage/PcFolderBrowserTip";
 import type {
   SavedSessionMetadata,
@@ -100,8 +104,13 @@ export function LandingPageClient() {
   const [hostname, setHostname] = useState<string>(DEFAULT_CREDENTIALS.hostname);
   const [userPassword, setUserPassword] = useState("debian");
   const [rootPassword, setRootPassword] = useState("root");
-  const [showUserPwd, setShowUserPwd] = useState(false);
-  const [showRootPwd, setShowRootPwd] = useState(false);
+  // Mots de passe par défaut affichés en clair au départ, puis masqués dès que l'utilisateur les modifie
+  const [showUserPwd, setShowUserPwd] = useState(true);
+  const [showRootPwd, setShowRootPwd] = useState(true);
+  const userPwdEditedRef = useRef(false);
+  const rootPwdEditedRef = useRef(false);
+  const userPwdManualToggleRef = useRef(false);
+  const rootPwdManualToggleRef = useRef(false);
   const [formError, setFormError] = useState<string | null>(null);
 
   const [savedSession, setSavedSession] = useState<SavedSessionMetadata | null>(
@@ -208,6 +217,48 @@ export function LandingPageClient() {
     };
   }, []);
 
+  // Synchronisation temps réel entre onglets sur le même appareil (BroadcastChannel + retour sur l'onglet)
+  useEffect(() => {
+    const refreshFromSharedStorage = async () => {
+      const prefs = loadUserPreferences();
+      const [meta, homeMeta, pcFolder] = await Promise.all([
+        opfsStorage.getSavedSessionMetadata(),
+        opfsStorage.getUserHomeArchiveMetadata(),
+        getLinkedPcFolder(prefs.username || DEFAULT_CREDENTIALS.username),
+      ]);
+      setSavedSession(meta);
+      setSavedHome(homeMeta);
+      setLinkedPcFolder(pcFolder);
+      setDriveState(loadGoogleDriveState());
+      const choice = loadStoredStorageChoice();
+      if (choice) {
+        setSelectedStorageMode(choice);
+      }
+    };
+
+    const unsub = subscribeAppSync((msg) => {
+      if (
+        msg.type === "session-saved" ||
+        msg.type === "storage-changed" ||
+        msg.type === "session-deleted"
+      ) {
+        void refreshFromSharedStorage();
+      }
+    });
+
+    const onVisible = () => {
+      if (document.visibilityState === "visible") {
+        void refreshFromSharedStorage();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisible);
+
+    return () => {
+      unsub();
+      document.removeEventListener("visibilitychange", onVisible);
+    };
+  }, []);
+
   const handleSelectStorageOption = async (mode: StoragePreferenceMode) => {
     setStorageHint(null);
     setShowPcBlockTip(false);
@@ -242,6 +293,7 @@ export function LandingPageClient() {
           );
           if (info) {
             setLinkedPcFolder(info);
+            broadcastAppSync("storage-changed");
             setStorageHint(
               `Dossier ${info.parentName}/${info.workspaceFolderName} prêt pour cette session.`
             );
@@ -280,6 +332,7 @@ export function LandingPageClient() {
           if (res.redirected) return;
           if (res.ok && res.connection) {
             setDriveState(res.connection);
+            broadcastAppSync("storage-changed");
             setStorageHint(
               `Google Drive connecté (${res.connection.email || "compte actif"}) — sauvegarde automatique dans le dossier SIMPLE VM.`
             );
@@ -305,6 +358,7 @@ export function LandingPageClient() {
       if (res.ok && res.connection) {
         setDriveState(res.connection);
         setSelectedStorageMode("google-drive");
+        broadcastAppSync("storage-changed");
         setStorageHint(
           `Compte Google Drive changé : ${res.connection.email || "compte actif"}.`
         );
@@ -524,6 +578,7 @@ export function LandingPageClient() {
     setSavedSession(null);
     setSavedHome(null);
     setConfirmDeleteOpen(false);
+    broadcastAppSync("session-deleted");
   };
 
   return (
@@ -921,6 +976,11 @@ export function LandingPageClient() {
                   <span className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-secondary)]">
                     <KeyRound className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
                     Mot de passe utilisateur
+                    {!userPwdEditedRef.current && userPassword === "debian" && (
+                      <span className="font-normal text-[10px] text-[var(--text-muted)]">
+                        (par défaut)
+                      </span>
+                    )}
                   </span>
                   <div className="relative">
                     <input
@@ -928,13 +988,25 @@ export function LandingPageClient() {
                       required
                       autoComplete="new-password"
                       value={userPassword}
-                      onChange={(e) => setUserPassword(e.target.value)}
+                      onChange={(e) => {
+                        const nextVal = e.target.value;
+                        if (!userPwdEditedRef.current) {
+                          userPwdEditedRef.current = true;
+                          if (!userPwdManualToggleRef.current) {
+                            setShowUserPwd(false);
+                          }
+                        }
+                        setUserPassword(nextVal);
+                      }}
                       placeholder="••••••••"
                       className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-primary)] pl-3.5 pr-10 py-2.5 text-sm font-terminal focus:outline-none focus:border-[var(--border-strong)] transition-colors"
                     />
                     <button
                       type="button"
-                      onClick={() => setShowUserPwd((v) => !v)}
+                      onClick={() => {
+                        userPwdManualToggleRef.current = true;
+                        setShowUserPwd((v) => !v);
+                      }}
                       className="absolute inset-y-0 right-2.5 flex items-center text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
                       aria-label="Afficher ou masquer le mot de passe utilisateur"
                     >
@@ -951,6 +1023,11 @@ export function LandingPageClient() {
                   <span className="flex items-center gap-1.5 text-xs font-semibold text-[var(--text-secondary)]">
                     <Lock className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
                     Mot de passe <code className="font-bold">root</code>
+                    {!rootPwdEditedRef.current && rootPassword === "root" && (
+                      <span className="font-normal text-[10px] text-[var(--text-muted)]">
+                        (par défaut)
+                      </span>
+                    )}
                   </span>
                   <div className="relative">
                     <input
@@ -958,13 +1035,25 @@ export function LandingPageClient() {
                       required
                       autoComplete="new-password"
                       value={rootPassword}
-                      onChange={(e) => setRootPassword(e.target.value)}
+                      onChange={(e) => {
+                        const nextVal = e.target.value;
+                        if (!rootPwdEditedRef.current) {
+                          rootPwdEditedRef.current = true;
+                          if (!rootPwdManualToggleRef.current) {
+                            setShowRootPwd(false);
+                          }
+                        }
+                        setRootPassword(nextVal);
+                      }}
                       placeholder="••••••••"
                       className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-primary)] pl-3.5 pr-10 py-2.5 text-sm font-terminal focus:outline-none focus:border-[var(--border-strong)] transition-colors"
                     />
                     <button
                       type="button"
-                      onClick={() => setShowRootPwd((v) => !v)}
+                      onClick={() => {
+                        rootPwdManualToggleRef.current = true;
+                        setShowRootPwd((v) => !v);
+                      }}
                       className="absolute inset-y-0 right-2.5 flex items-center text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
                       aria-label="Afficher ou masquer le mot de passe root"
                     >

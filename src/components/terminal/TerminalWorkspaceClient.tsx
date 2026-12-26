@@ -6,6 +6,7 @@ import {
   AlertTriangle,
   ArrowLeft,
   CheckCircle2,
+  Download,
   FolderCheck,
   FolderOpen,
   Loader2,
@@ -13,8 +14,8 @@ import {
   MessageSquarePlus,
   Minimize2,
   Moon,
+  Power,
   RotateCcw,
-  Save,
   Settings,
   ShieldCheck,
   Sun,
@@ -54,6 +55,10 @@ import {
   writeTarToPcFolder,
   type LinkedPcFolderInfo,
 } from "@/lib/storage/pc-folder-sync";
+import {
+  broadcastAppSync,
+  subscribeAppSync,
+} from "@/lib/storage/tab-sync";
 import { V86DebianController } from "@/lib/vm/v86-controller";
 import {
   loadLaunchIntent,
@@ -176,6 +181,8 @@ export default function TerminalWorkspaceClient() {
   );
   const [storageWriteLocked, setStorageWriteLocked] = useState(false);
   const [storageFullModalOpen, setStorageFullModalOpen] = useState(false);
+  const [isShuttingDown, setIsShuttingDown] = useState(false);
+  const [otherTabActive, setOtherTabActive] = useState(false);
   const [activeStorageMode, setActiveStorageMode] =
     useState<StoragePreferenceMode>(
       () => initialIntent.storageMode ?? loadStoredStorageChoice() ?? "browser"
@@ -252,6 +259,27 @@ export default function TerminalWorkspaceClient() {
       void refreshStorageQuotas();
     }
   }, [refreshStorageQuotas, settingsOpen]);
+
+  // Synchronisation temps réel entre onglets sur le même appareil + détection d'un 2ᵉ onglet VM ouvert
+  useEffect(() => {
+    broadcastAppSync("vm-tab-ping");
+    const unsub = subscribeAppSync((msg) => {
+      if (msg.type === "vm-tab-ping") {
+        setOtherTabActive(true);
+        broadcastAppSync("vm-tab-pong");
+      } else if (msg.type === "vm-tab-pong") {
+        setOtherTabActive(true);
+      } else if (msg.type === "storage-changed") {
+        const nextMode = loadStoredStorageChoice();
+        if (nextMode) setActiveStorageMode(nextMode);
+        setDriveState(loadGoogleDriveState());
+        void getLinkedPcFolder(credentials.username).then((info) => {
+          setLinkedPcFolder(info);
+        });
+      }
+    });
+    return unsub;
+  }, [credentials.username]);
 
   // Synchronise automatiquement vers Google Drive dès que la connexion Internet revient
   // UNIQUEMENT si l'utilisateur a choisi le mode Google Drive
@@ -1048,6 +1076,7 @@ export default function TerminalWorkspaceClient() {
             }
           }
           void refreshStorageQuotas();
+          broadcastAppSync("session-saved");
         } catch (err) {
           if (!silent) {
             flashFeedback(
@@ -1211,6 +1240,7 @@ export default function TerminalWorkspaceClient() {
         storageMode: "pc-folder",
         storageLabel: `${info.parentName}/${info.workspaceFolderName}`,
       });
+      broadcastAppSync("storage-changed");
       const instantMsg = `Dossier ${info.parentName}/${info.workspaceFolderName} lié · synchronisation en cours...`;
       setPcSyncFeedback(instantMsg);
       flashFeedback(`Dossier ${info.workspaceFolderName} lié`);
@@ -1252,6 +1282,7 @@ export default function TerminalWorkspaceClient() {
         storageMode: "pc-folder",
         storageLabel: `${activeInfo.parentName}/${activeInfo.workspaceFolderName}`,
       });
+      broadcastAppSync("storage-changed");
       const instantMsg = `Disque PC ${activeInfo.workspaceFolderName} activé · synchronisation en cours...`;
       setPcSyncFeedback(instantMsg);
       flashFeedback(`Stockage basculé sur ${activeInfo.workspaceFolderName}`);
@@ -1353,6 +1384,7 @@ export default function TerminalWorkspaceClient() {
           storageMode: "google-drive",
           storageLabel: existing.email || "Google Drive",
         });
+        broadcastAppSync("storage-changed");
         const msg = `Stockage basculé sur Google Drive (${existing.email || "compte actif"})`;
         setDriveFeedback(msg);
         flashFeedback(msg);
@@ -1380,6 +1412,7 @@ export default function TerminalWorkspaceClient() {
           storageMode: "google-drive",
           storageLabel: res.connection.email || "Google Drive",
         });
+        broadcastAppSync("storage-changed");
         const msg = `Google Drive connecté (${res.connection.email || "compte vérifié"}) · synchro auto active`;
         setDriveFeedback(msg);
         flashFeedback(msg);
@@ -1403,6 +1436,7 @@ export default function TerminalWorkspaceClient() {
         storageMode: activeStorageModeRef.current,
       });
       await opfsStorage.patchSavedSessionMetadata({ sessionName: cleaned });
+      broadcastAppSync("session-saved");
       flashFeedback(`Session renommée : ${cleaned}`);
     },
     [credentials, flashFeedback]
@@ -1443,6 +1477,7 @@ export default function TerminalWorkspaceClient() {
       storageMode: "browser",
       storageLabel: "Navigateur (OPFS)",
     });
+    broadcastAppSync("storage-changed");
     flashFeedback("Stockage basculé sur le navigateur (~2 Go) uniquement");
     void refreshStorageQuotas();
   }, [applyStorageLockState, flashFeedback, refreshStorageQuotas]);
@@ -1484,6 +1519,26 @@ export default function TerminalWorkspaceClient() {
       router.push("/");
     }
   }, [handleSaveSession, router, status]);
+
+  // Éteint proprement la machine Debian (sauvegarde auto + arrêt VM + retour direct à l'accueil)
+  const handlePowerOff = useCallback(async () => {
+    if (isShuttingDown || isReturningHomeRef.current) return;
+    setIsShuttingDown(true);
+    isReturningHomeRef.current = true;
+    try {
+      if (controllerRef.current && status === "ready") {
+        await handleSaveSession(true);
+      }
+      if (controllerRef.current) {
+        await controllerRef.current.destroy();
+        controllerRef.current = null;
+      }
+    } finally {
+      isReturningHomeRef.current = false;
+      setIsShuttingDown(false);
+      router.push("/");
+    }
+  }, [handleSaveSession, isShuttingDown, router, status]);
 
   // Mises à jour à chaud depuis le panneau Paramètres (sans fermer le terminal)
   const handleHotUpdateUsername = useCallback(
@@ -1816,15 +1871,6 @@ export default function TerminalWorkspaceClient() {
     status,
   ]);
 
-  const handleSyncSize = useCallback(() => {
-    const geom = terminalHandleRef.current?.getGeometry();
-    if (geom) {
-      controllerRef.current?.syncTerminalSize(geom);
-      controllerRef.current?.sendInput("\x0c");
-      terminalHandleRef.current?.focus();
-    }
-  }, []);
-
   const handleRetry = useCallback(() => {
     const effectiveImageUrl =
       initialIntent.customImageUrl || runtimeConfig.debianImageUrl;
@@ -1877,67 +1923,73 @@ export default function TerminalWorkspaceClient() {
             </span>
           )}
 
-          {/* Bouton Installer PWA si éligible */}
+          {/* Alerte discrète si un autre onglet SIMPLE VM tourne déjà sur le même appareil */}
+          {otherTabActive && (
+            <span
+              className="hidden md:inline-flex items-center gap-1 text-[11px] font-medium px-2.5 py-1 rounded-full border border-amber-500/40 bg-amber-500/10 text-amber-500"
+              title="Un autre onglet SIMPLE VM est déjà ouvert sur cet appareil : fermez-en un pour éviter les conflits de sauvegarde"
+            >
+              <AlertTriangle className="w-3 h-3 shrink-0" />
+              2ᵉ onglet détecté
+            </span>
+          )}
+
+          {/* Bouton Installer l'application (PWA) si non encore installée */}
           {canInstallPwa && (
             <button
               type="button"
               onClick={() => void promptInstallPwa()}
-              className="hidden xl:inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-[var(--accent-contrast)] px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-[var(--accent-contrast)] px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer"
+              title="Installer SIMPLE VM comme application sur votre appareil"
             >
-              Installer PWA
+              <Download className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Installer</span>
             </button>
           )}
 
-          {/* Réactivation 1-clic du dossier PC après redémarrage navigateur (Chrome/Edge) */}
-          {status === "ready" && linkedPcFolder && !linkedPcFolder.granted && (
-            <button
-              type="button"
-              onClick={() => void handleReactivatePcFolder()}
-              disabled={pcSyncBusy}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer"
-              title={`Reconnecter l'enregistrement automatique dans ${linkedPcFolder.workspaceFolderName}`}
-            >
-              <FolderCheck className="w-3.5 h-3.5" />
-              <span className="hidden md:inline">
-                Réactiver {linkedPcFolder.workspaceFolderName}
-              </span>
-            </button>
-          )}
-
-          {/* Sauvegarder maintenant (en plus de l'auto-save 60s) */}
-          <button
-            type="button"
-            onClick={() => void handleSaveSession(false)}
-            disabled={status !== "ready" || isSavingSession}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--border-strong)] disabled:opacity-40 px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer"
-            title="Sauvegarder immédiatement vos fichiers et votre session"
-          >
-            {isSavingSession ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <Save className="w-3.5 h-3.5" />
+          {/* Réactivation 1-clic du dossier PC après redémarrage navigateur (uniquement si mode Disque PC actif) */}
+          {status === "ready" &&
+            activeStorageMode === "pc-folder" &&
+            linkedPcFolder &&
+            !linkedPcFolder.granted && (
+              <button
+                type="button"
+                onClick={() => void handleReactivatePcFolder()}
+                disabled={pcSyncBusy}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer"
+                title={`Reconnecter l'enregistrement automatique dans ${linkedPcFolder.workspaceFolderName}`}
+              >
+                <FolderCheck className="w-3.5 h-3.5" />
+                <span className="hidden md:inline">
+                  Réactiver {linkedPcFolder.workspaceFolderName}
+                </span>
+              </button>
             )}
-            <span className="hidden lg:inline">Sauvegarder</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={handleSyncSize}
-            disabled={status !== "ready"}
-            className="hidden sm:inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--border-strong)] disabled:opacity-40 px-2 py-1.5 text-xs font-medium transition-colors cursor-pointer"
-            title="Synchroniser la taille du terminal (stty) et rafraîchir (Ctrl+L)"
-          >
-            <Maximize2 className="w-3.5 h-3.5" />
-          </button>
 
           <button
             type="button"
             onClick={handleRestart}
-            disabled={status === "needs-image"}
-            className="hidden sm:inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--border-strong)] disabled:opacity-40 px-2 py-1.5 text-xs font-medium transition-colors cursor-pointer"
+            disabled={status === "needs-image" || isShuttingDown}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] hover:border-[var(--border-strong)] disabled:opacity-40 px-2 py-1.5 text-xs font-medium transition-colors cursor-pointer"
             title="Redémarrer la machine Debian"
           >
             <RotateCcw className="w-3.5 h-3.5" />
+          </button>
+
+          {/* Éteindre proprement la machine (sauvegarde auto + arrêt VM + retour direct à l'accueil) */}
+          <button
+            type="button"
+            onClick={() => void handlePowerOff()}
+            disabled={isShuttingDown}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-red-500/35 bg-red-500/10 hover:bg-red-500 hover:text-white text-red-500 disabled:opacity-40 px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer"
+            title="Éteindre la machine (sauvegarde automatique puis retour à l'accueil)"
+          >
+            {isShuttingDown ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : (
+              <Power className="w-3.5 h-3.5" />
+            )}
+            <span className="hidden sm:inline">Éteindre</span>
           </button>
 
           <button
