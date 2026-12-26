@@ -360,6 +360,20 @@ export default {
         );
       }
 
+      // Vérifie que l'utilisateur a bien coché la case Google Drive (`drive.file`) sur l'écran granulaire Google
+      const grantedScopes = String(tokenJson.scope || "").split(/\s+/);
+      if (!grantedScopes.includes("https://www.googleapis.com/auth/drive.file")) {
+        return jsonResponse(
+          request,
+          {
+            ok: false,
+            error:
+              "Permission Google Drive non cochée : reconnectez-vous en cochant bien la case « Consulter, modifier, créer et supprimer uniquement les fichiers Google Drive spécifiques... » sur l'écran Google.",
+          },
+          400
+        );
+      }
+
       // Récupère l'adresse email affichée à l'utilisateur
       let email = "";
       try {
